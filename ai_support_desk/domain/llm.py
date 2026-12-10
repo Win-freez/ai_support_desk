@@ -7,8 +7,8 @@ class LLMRequest:
     prompt: str
     system_prompt: str | None
     max_output_tokens: int
-    temperature: float
-    top_p: float
+    temperature: float | None
+    top_p: float | None
 
 
 @dataclass(frozen=True, slots=True)

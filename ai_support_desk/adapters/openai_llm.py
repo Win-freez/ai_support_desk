@@ -3,7 +3,7 @@ import logging
 from dataclasses import dataclass, field
 from json import JSONDecodeError
 from types import TracebackType
-from typing import ClassVar, Self
+from typing import ClassVar, Literal, Protocol, Self
 
 from openai import (
     APIConnectionError,
@@ -13,6 +13,7 @@ from openai import (
     APITimeoutError,
     AsyncOpenAI,
     OpenAIError,
+    omit,
 )
 from openai.types.chat import (
     ChatCompletion,
@@ -21,6 +22,7 @@ from openai.types.chat import (
 )
 from openai.types.chat.chat_completion import Choice
 from openai.types.completion_usage import CompletionUsage
+from openai.types.responses import Response, ResponseUsage
 
 from ai_support_desk.application.errors import (
     EmptyLLMResponseError,
@@ -38,6 +40,16 @@ from ai_support_desk.domain.llm import LLMRequest, LLMResponse
 logger = logging.getLogger(__name__)
 
 
+class _RawResponse(Protocol):
+    @property
+    def request_id(self) -> str | None: ...
+
+    @property
+    def status_code(self) -> int: ...
+
+    def parse(self) -> object: ...
+
+
 @dataclass(frozen=True, slots=True)
 class OpenAIClientSettings:
     base_url: str
@@ -45,6 +57,8 @@ class OpenAIClientSettings:
     timeout_seconds: float = 60.0
     max_retries: int = 2
     max_concurrent_requests: int = 10
+    instruction_role: Literal["system", "developer"] = "system"
+    api_mode: Literal["chat_completions", "responses"] = "chat_completions"
 
     def __post_init__(self) -> None:
         if not self.base_url.strip():
@@ -57,6 +71,10 @@ class OpenAIClientSettings:
             raise ValueError("max_retries must not be negative")
         if self.max_concurrent_requests <= 0:
             raise ValueError("max_concurrent_requests must be positive")
+        if self.instruction_role not in ("system", "developer"):
+            raise ValueError("instruction_role must be system or developer")
+        if self.api_mode not in ("chat_completions", "responses"):
+            raise ValueError("api_mode must be chat_completions or responses")
 
 
 class OpenAILLMProvider:
@@ -72,6 +90,7 @@ class OpenAILLMProvider:
     )
 
     def __init__(self, settings: OpenAIClientSettings) -> None:
+        self._settings = settings
         self._client = AsyncOpenAI(
             base_url=settings.base_url,
             api_key=settings.api_key,
@@ -79,6 +98,13 @@ class OpenAILLMProvider:
             max_retries=settings.max_retries,
         )
         self._semaphore = asyncio.Semaphore(settings.max_concurrent_requests)
+
+    @property
+    def instruction_role(self) -> Literal["system", "developer"]:
+        """Role used to represent the instructions in the local token estimate."""
+        if self._settings.api_mode == "responses":
+            return "developer"
+        return self._settings.instruction_role
 
     async def __aenter__(self) -> Self:
         return self
@@ -95,21 +121,9 @@ class OpenAILLMProvider:
         await self._client.close()
 
     async def generate(self, request: LLMRequest) -> LLMResponse:
-        messages: list[ChatCompletionMessageParam] = []
-        if request.system_prompt is not None:
-            messages.append({"role": "system", "content": request.system_prompt})
-        messages.append({"role": "user", "content": request.prompt})
-
         try:
-            completions = self._client.chat.completions.with_raw_response
             async with self._semaphore:
-                raw_response = await completions.create(
-                    model=request.model,
-                    messages=messages,
-                    max_completion_tokens=request.max_output_tokens,
-                    temperature=request.temperature,
-                    top_p=request.top_p,
-                )
+                raw_response = await self._send_request(request)
         except APITimeoutError as error:
             raise LLMTimeoutError("Timed out waiting for the LLM provider") from error
         except APIConnectionError as error:
@@ -140,10 +154,78 @@ class OpenAILLMProvider:
                 ),
             ) from error
 
-        return self._build_response(
-            completion,
-            request_id=raw_response.request_id,
-            status_code=raw_response.status_code,
+        request_id = raw_response.request_id
+        status_code = raw_response.status_code
+        if self._settings.api_mode == "responses":
+            response = self._build_responses_result(
+                completion, request_id=request_id, status_code=status_code
+            )
+        else:
+            response = self._build_response(
+                completion, request_id=request_id, status_code=status_code
+            )
+
+        if not response.content:
+            raise EmptyLLMResponseError(
+                "LLM returned an empty response",
+                request_id=request_id,
+                status_code=status_code,
+            )
+        if not all(
+            value is None or (type(value) is int and value >= 0)
+            for value in (
+                response.prompt_tokens,
+                response.completion_tokens,
+                response.total_tokens,
+            )
+        ):
+            raise LLMInvalidResponseError(
+                "LLM provider returned invalid token usage",
+                request_id=request_id,
+                status_code=status_code,
+            )
+
+        logger.info(
+            "LLM request completed: model=%s prompt_tokens=%s "
+            "completion_tokens=%s total_tokens=%s",
+            response.model,
+            response.prompt_tokens,
+            response.completion_tokens,
+            response.total_tokens,
+        )
+        return response
+
+    async def _send_request(self, request: LLMRequest) -> _RawResponse:
+        temperature = request.temperature if request.temperature is not None else omit
+        top_p = request.top_p if request.top_p is not None else omit
+        if self._settings.api_mode == "responses":
+            if request.max_output_tokens < 16:
+                raise LLMRequestError("Responses requires at least 16 output tokens")
+            return await self._client.responses.with_raw_response.create(
+                model=request.model,
+                instructions=request.system_prompt
+                if request.system_prompt is not None
+                else omit,
+                input=request.prompt,
+                max_output_tokens=request.max_output_tokens,
+                temperature=temperature,
+                top_p=top_p,
+                store=False,
+            )
+
+        messages: list[ChatCompletionMessageParam] = []
+        if request.system_prompt is not None:
+            if self.instruction_role == "developer":
+                messages.append({"role": "developer", "content": request.system_prompt})
+            else:
+                messages.append({"role": "system", "content": request.system_prompt})
+        messages.append({"role": "user", "content": request.prompt})
+        return await self._client.chat.completions.with_raw_response.create(
+            model=request.model,
+            messages=messages,
+            max_completion_tokens=request.max_output_tokens,
+            temperature=temperature,
+            top_p=top_p,
         )
 
     @classmethod
@@ -212,41 +294,77 @@ class OpenAILLMProvider:
                 status_code=status_code,
             )
 
-        content = choice.message.content
-        if not content:
-            raise EmptyLLMResponseError(
-                "LLM returned an empty response",
-                request_id=request_id,
-                status_code=status_code,
-            )
-
-        prompt_tokens = usage.prompt_tokens if usage else None
-        completion_tokens = usage.completion_tokens if usage else None
-        total_tokens = usage.total_tokens if usage else None
-        if not all(
-            value is None or (type(value) is int and value >= 0)
-            for value in (prompt_tokens, completion_tokens, total_tokens)
-        ):
-            raise LLMInvalidResponseError(
-                "LLM provider returned invalid token usage",
-                request_id=request_id,
-                status_code=status_code,
-            )
-
-        response = LLMResponse(
-            content=content,
+        return LLMResponse(
+            content=choice.message.content or "",
             model=completion.model,
             finish_reason=choice.finish_reason,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            total_tokens=total_tokens,
+            prompt_tokens=usage.prompt_tokens if usage else None,
+            completion_tokens=usage.completion_tokens if usage else None,
+            total_tokens=usage.total_tokens if usage else None,
         )
-        logger.info(
-            "LLM request completed: model=%s prompt_tokens=%s "
-            "completion_tokens=%s total_tokens=%s",
-            response.model,
-            response.prompt_tokens,
-            response.completion_tokens,
-            response.total_tokens,
+
+    def _build_responses_result(
+        self, response: object, *, request_id: str | None, status_code: int
+    ) -> LLMResponse:
+        if (
+            not isinstance(response, Response)
+            or not isinstance(response.output, list)
+            or not isinstance(response.model, str)
+            or response.status
+            not in (
+                None,
+                "completed",
+                "incomplete",
+                "failed",
+                "cancelled",
+                "in_progress",
+                "queued",
+            )
+            or not isinstance(response.usage, ResponseUsage | None)
+        ):
+            raise LLMInvalidResponseError(
+                "LLM provider returned an invalid Responses result",
+                request_id=request_id,
+                status_code=status_code,
+            )
+        if response.error is not None or response.status not in (
+            None,
+            "completed",
+            "incomplete",
+        ):
+            provider_code = getattr(response.error, "code", None)
+            raise LLMProviderError(
+                "LLM provider did not produce a usable Responses result",
+                request_id=request_id,
+                status_code=status_code,
+                provider_code=provider_code if isinstance(provider_code, str) else None,
+            )
+
+        try:
+            content = response.output_text
+        except (AttributeError, TypeError) as error:
+            raise LLMInvalidResponseError(
+                "LLM provider returned invalid Responses output",
+                request_id=request_id,
+                status_code=status_code,
+            ) from error
+
+        finish_reason: str | None = response.status
+        if response.status == "completed":
+            finish_reason = "stop"
+        elif response.status == "incomplete":
+            reason = getattr(response.incomplete_details, "reason", None)
+            if reason == "max_output_tokens":
+                finish_reason = "length"
+            elif reason == "content_filter":
+                finish_reason = "content_filter"
+
+        usage = response.usage
+        return LLMResponse(
+            content=content,
+            model=response.model,
+            finish_reason=finish_reason,
+            prompt_tokens=usage.input_tokens if usage else None,
+            completion_tokens=usage.output_tokens if usage else None,
+            total_tokens=usage.total_tokens if usage else None,
         )
-        return response

@@ -4,8 +4,9 @@ from ai_support_desk.domain.llm import LLMRequest
 
 
 class TiktokenTokenCounter:
-    def __init__(self, model: str) -> None:
+    def __init__(self, model: str, *, instruction_role: str = "system") -> None:
         self._encoding = self._get_encoding(model)
+        self._instruction_role = instruction_role
 
     @staticmethod
     def _get_encoding(model: str) -> tiktoken.Encoding:
@@ -20,7 +21,7 @@ class TiktokenTokenCounter:
     def count_request_tokens(self, request: LLMRequest) -> int:
         messages = [("user", request.prompt)]
         if request.system_prompt is not None:
-            messages.insert(0, ("system", request.system_prompt))
+            messages.insert(0, (self._instruction_role, request.system_prompt))
 
         token_count = 3
         for role, content in messages:
