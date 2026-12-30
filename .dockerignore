@@ -1,0 +1,13 @@
+**
+!Dockerfile
+!pyproject.toml
+!uv.lock
+!alembic.ini
+!migrations/
+!migrations/**
+!src/
+!src/**
+!tests/
+!tests/**
+**/__pycache__/
+**/*.pyc

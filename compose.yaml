@@ -1,0 +1,85 @@
+x-postgres: &postgres
+  image: postgres:17-alpine
+  healthcheck:
+    test: ["CMD-SHELL", 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" -h 127.0.0.1']
+    interval: 2s
+    timeout: 3s
+    retries: 30
+x-database-env: &database-env
+  POSTGRES_HOST: ${POSTGRES_HOST:-db}
+  POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+  POSTGRES_USER: ${POSTGRES_USER:-desk}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-desk-local}
+  POSTGRES_DB: ${POSTGRES_DB:-desk}
+
+services:
+  db:
+    <<: *postgres
+    command: ["postgres", "-p", "${POSTGRES_PORT:-5432}"]
+    environment:
+      <<: *database-env
+      PGPORT: ${POSTGRES_PORT:-5432}
+    volumes:
+      - desk_data:/var/lib/postgresql/data
+
+  migrate:
+    build: .
+    command: ["alembic", "upgrade", "head"]
+    environment: *database-env
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    build: .
+    environment:
+      <<: *database-env
+      DESK_API_KEYS: ${DESK_API_KEYS:-}
+      DESK_DEMO: ${DESK_DEMO:-true}
+      DESK_CONTEXT_WINDOW: ${DESK_CONTEXT_WINDOW:-16384}
+      DESK_SAFETY_MARGIN: ${DESK_SAFETY_MARGIN:-512}
+      DESK_DEBOUNCE_SECONDS: ${DESK_DEBOUNCE_SECONDS:-2}
+      DESK_MAX_WAIT_SECONDS: ${DESK_MAX_WAIT_SECONDS:-10}
+      DESK_WORKERS: ${DESK_WORKERS:-2}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_MAX_INPUT_TOKENS: ${LLM_MAX_INPUT_TOKENS:-8192}
+      LLM_MAX_OUTPUT_TOKENS: ${LLM_MAX_OUTPUT_TOKENS:-1024}
+      LLM_TEMPERATURE: ${LLM_TEMPERATURE:-0.2}
+      LLM_TOP_P: ${LLM_TOP_P:-1.0}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_API_MODE: ${OPENAI_API_MODE:-chat_completions}
+    ports:
+      - "127.0.0.1:${DESK_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthcheck', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+  test-db:
+    <<: *postgres
+    profiles: [test]
+    tmpfs:
+      - /var/lib/postgresql/data
+    environment:
+      POSTGRES_USER: desk
+      POSTGRES_DB: desk
+      POSTGRES_PASSWORD: test-only
+
+  test:
+    profiles: [test]
+    build:
+      context: .
+      target: test
+    environment:
+      TEST_DATABASE_URL: postgresql://desk:test-only@test-db:5432/desk
+    depends_on:
+      test-db:
+        condition: service_healthy
+
+volumes:
+  desk_data:
