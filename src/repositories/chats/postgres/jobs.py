@@ -39,7 +39,7 @@ class RepositoryJobsChatPostgres(RepositoryJobsChatBase):
                 ~busy,
                 or_(
                     JobChat.type_job == TypeJobChat.GENERATE_REPLY,
-                    JobChat.is_urgent,
+                    JobChat.is_summary_prioritized,
                     Chat.version == Chat.seq_answered,
                     Chat.error_last.is_not(None),
                 ),
@@ -92,7 +92,7 @@ class RepositoryJobsChatPostgres(RepositoryJobsChatBase):
                 select(JobChat, func.now())
                 .join(Chat, Chat.id == JobChat.id_chat)
                 .where(JobChat.id_chat == chat.id, eligible, due <= func.now())
-                .order_by(JobChat.is_urgent.desc(), due, JobChat.id)
+                .order_by(JobChat.is_summary_prioritized.desc(), due, JobChat.id)
                 .limit(1)
                 .with_for_update(of=JobChat)
             )
@@ -180,7 +180,7 @@ class RepositoryJobsChatPostgres(RepositoryJobsChatBase):
                 current.datetime_scheduled = now
             elif is_failed:
                 current.count_failures += 1
-                current.is_urgent = False
+                current.is_summary_prioritized = False
                 if current.count_failures >= self.LIMIT_FAILURES:
                     status = StatusJobChat.FAILED
                     if not summary:
@@ -191,7 +191,7 @@ class RepositoryJobsChatPostgres(RepositoryJobsChatBase):
             elif summary:
                 if has_more:
                     current.datetime_scheduled = now
-                    current.is_urgent = False
+                    current.is_summary_prioritized = False
                     current.count_failures = 0
                 else:
                     status = StatusJobChat.COMPLETED

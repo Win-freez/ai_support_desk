@@ -130,7 +130,7 @@ class RepositoryMessagesChatPostgres(RepositoryMessagesChatBase):
         content: str,
         tokens: int,
         is_summary: bool,
-        is_urgent: bool = False,
+        is_summary_prioritized: bool = False,
     ) -> DTOMessage | None:
         chat = self._table_chats
         # Единый порядок блокировок для всех команд: сначала чат, затем задание.
@@ -153,7 +153,7 @@ class RepositoryMessagesChatPostgres(RepositoryMessagesChatBase):
                 id_lease,
                 version,
                 is_summary,
-                is_urgent,
+                is_summary_prioritized,
             ):
                 return None
             seq = version + 1

@@ -37,7 +37,7 @@ class OutboxChatPostgres:
         id_lease: UUID,
         version: int,
         is_summary: bool,
-        is_urgent: bool,
+        is_summary_prioritized: bool,
     ) -> bool:
         """Завершить именно свою попытку и при необходимости поставить сводку."""
         query = (
@@ -68,7 +68,7 @@ class OutboxChatPostgres:
                 version + 1,
                 TypeJobChat.SUMMARIZE_CHAT,
                 now,
-                is_urgent,
+                is_summary_prioritized,
             )
         return True
 
@@ -80,7 +80,7 @@ class OutboxChatPostgres:
         version: int,
         type_job: TypeJobChat,
         scheduled: datetime,
-        is_urgent: bool = False,
+        is_summary_prioritized: bool = False,
     ) -> None:
         """Объединить ожидающие задания. Выполняемая попытка сохраняет свою версию."""
         job = await session.scalar(
@@ -100,7 +100,7 @@ class OutboxChatPostgres:
                     type_job=type_job,
                     status=StatusJobChat.PENDING,
                     version_chat=version,
-                    is_urgent=is_urgent,
+                    is_summary_prioritized=is_summary_prioritized,
                     datetime_scheduled=scheduled,
                 )
             )
@@ -111,5 +111,5 @@ class OutboxChatPostgres:
         else:
             # Новый ответ не обходит задержку повтора после ошибки суммаризации.
             job.version_chat = version
-            job.is_urgent |= is_urgent
+            job.is_summary_prioritized |= is_summary_prioritized
         await cls.notify_workers(session)

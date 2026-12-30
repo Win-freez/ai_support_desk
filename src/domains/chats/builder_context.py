@@ -52,9 +52,9 @@ class BuilderContext:
         used = measure(prompt, history)
         dropped = low < len(turns)
         return DTOContext(
-            history,
-            dropped or used * 100 >= self.budget * 70,
-            dropped or used * 100 >= self.budget * 85,
+            history=history,
+            is_compact=dropped or used * 100 >= self.budget * 70,
+            is_summary_prioritized=dropped or used * 100 >= self.budget * 85,
         )
 
     @staticmethod

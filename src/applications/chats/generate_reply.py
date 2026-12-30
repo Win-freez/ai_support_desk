@@ -71,6 +71,6 @@ class ApplicationReplyGenerate(Application[DTOJob, DTOMessage | None]):
             answer.tokens_completion
             if answer.tokens_completion is not None
             else self._generate.count_tokens(answer.content),
-            is_truncated or context.is_compact,
-            is_urgent=is_truncated or context.is_urgent,
+            is_summary=is_truncated or context.is_compact,
+            is_summary_prioritized=is_truncated or context.is_summary_prioritized,
         )

@@ -8,3 +8,6 @@ Stop all old API and worker processes before applying revision 0002. It moves
 scheduled work into jobs_chat and releases the old leases. Downgrading to 0001
 restores outstanding work in chats and discards job history. Downgrading to
 base drops all chat data.
+
+Stop API and worker processes before applying revision 0003. The migration
+renames the summary priority flag in jobs_chat in place and preserves its values.

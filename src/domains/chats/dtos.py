@@ -8,7 +8,7 @@ type HistoryChat = tuple[tuple[Literal["user", "assistant"], str], ...]
 class DTOContext:
     history: HistoryChat
     is_compact: bool
-    is_urgent: bool
+    is_summary_prioritized: bool
 
 
 @dataclass(frozen=True, slots=True)

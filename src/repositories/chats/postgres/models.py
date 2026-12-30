@@ -161,7 +161,7 @@ class JobChat(Base):
         BigInteger,
         comment="Версия чата, для которой назначена работа. Более новая реплика делает прежний ответ неактуальным.",
     )
-    is_urgent: Mapped[bool] = mapped_column(
+    is_summary_prioritized: Mapped[bool] = mapped_column(
         server_default=false(),
         comment="Сводка с повышенным приоритетом при заполнении от 85% или пропуске истории.",
     )

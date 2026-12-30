@@ -124,9 +124,9 @@ async def test_reclaimed_lease_fences_old_result_and_release() -> None:
         assert await jobs.claim_job() is None
 
 
-@pytest.mark.parametrize("is_urgent", [False, True])
+@pytest.mark.parametrize("is_summary_prioritized", [False, True])
 async def test_priority_during_debounce_and_after_expired_summary(
-    is_urgent: bool,
+    is_summary_prioritized: bool,
 ) -> None:
     async with (
         create_application_chats(SettingsChats(debounce_seconds=0)) as app,
@@ -146,7 +146,7 @@ async def test_priority_during_debounce_and_after_expired_summary(
             "answer",
             1,
             True,
-            is_urgent,
+            is_summary_prioritized,
         )
         summary = await jobs.claim_job()
         assert summary and summary.type_job == TypeJobChat.SUMMARIZE_CHAT
@@ -159,7 +159,7 @@ async def test_priority_during_debounce_and_after_expired_summary(
                 .values(datetime_lease_until=func.now() - timedelta(seconds=1))
             )
         job = await jobs.claim_job()
-        if is_urgent:
+        if is_summary_prioritized:
             assert job and job.id == summary.id and job.id_lease != summary.id_lease
             await jobs.release_job(job)
         else:
@@ -209,7 +209,10 @@ async def test_migration_preserves_existing_schedules(
                 .order_by(JobChat.type_job)
             )
         )
-        assert [(row.type_job, row.count_failures, row.is_urgent) for row in rows] == [
+        assert [
+            (row.type_job, row.count_failures, row.is_summary_prioritized)
+            for row in rows
+        ] == [
             (TypeJobChat.GENERATE_REPLY, 1, False),
             (TypeJobChat.SUMMARIZE_CHAT, 2, True),
         ]
@@ -250,7 +253,10 @@ async def test_reply_and_summary_job_commit_together() -> None:
                 await db.scalars(select(JobChat).order_by(JobChat.version_chat))
             )
             assert reply.id == job.id and reply.status is StatusJobChat.COMPLETED
-            assert summary.type_job is TypeJobChat.SUMMARIZE_CHAT and summary.is_urgent
+            assert (
+                summary.type_job is TypeJobChat.SUMMARIZE_CHAT
+                and summary.is_summary_prioritized
+            )
             assert summary.version_chat == 2 and summary.status is StatusJobChat.PENDING
 
 

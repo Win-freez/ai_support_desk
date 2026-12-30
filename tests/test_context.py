@@ -83,7 +83,7 @@ def test_latest_exchange_wins_when_memory_would_displace_it() -> None:
 
 
 def test_context_thresholds() -> None:
-    for size, compact, urgent in [
+    for size, compact, priority_expected in [
         (69, False, False),
         (70, True, False),
         (85, True, True),
@@ -91,7 +91,8 @@ def test_context_thresholds() -> None:
         result = BuilderContext(100).build(
             [], "x" * size, DTOMemory(), lambda text, history: len(text)
         )
-        assert result.is_compact is compact and result.is_urgent is urgent
+        assert result.is_compact is compact
+        assert result.is_summary_prioritized is priority_expected
 
 
 def test_settings_keep_deployment_environment_names(

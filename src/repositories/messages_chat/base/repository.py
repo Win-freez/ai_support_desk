@@ -45,5 +45,5 @@ class RepositoryMessagesChatBase(ABC):
         content: str,
         tokens: int,
         is_summary: bool,
-        is_urgent: bool = False,
+        is_summary_prioritized: bool = False,
     ) -> DTOMessage | None: ...

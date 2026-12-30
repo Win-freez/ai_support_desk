@@ -117,7 +117,7 @@ async def test_migration_round_trip(database: SettingsPostgres) -> None:
             revision = await db.run_sync(
                 lambda conn: MigrationContext.configure(conn).get_current_revision()
             )
-            assert revision == "0002"
+            assert revision == "0003"
 
 
 @pytest.mark.usefixtures("database")
@@ -399,10 +399,10 @@ def test_live_mode_requires_custom_access_keys(monkeypatch: pytest.MonkeyPatch) 
         settings.get_keys_api()
 
 
-@pytest.mark.parametrize("is_urgent", [False, True])
+@pytest.mark.parametrize("is_summary_prioritized", [False, True])
 @pytest.mark.usefixtures("database")
 async def test_compaction_priority_when_new_message_arrives(
-    is_urgent: bool,
+    is_summary_prioritized: bool,
 ) -> None:
     from src.applications.chats import (
         ApplicationChatCreate,
@@ -434,12 +434,14 @@ async def test_compaction_priority_when_new_message_arrives(
             "answer",
             1,
             True,
-            is_urgent=is_urgent,
+            is_summary_prioritized=is_summary_prioritized,
         )
         await send.run(DTOMessageIncoming("alice", chat.id, "next"))
         next_job = await jobs.claim_job()
         assert next_job and next_job.type_job is (
-            TypeJobChat.SUMMARIZE_CHAT if is_urgent else TypeJobChat.GENERATE_REPLY
+            TypeJobChat.SUMMARIZE_CHAT
+            if is_summary_prioritized
+            else TypeJobChat.GENERATE_REPLY
         )
 
 
@@ -497,7 +499,7 @@ async def test_schema_models_and_column_descriptions(
         "chats": {"id_user", "datetime_pending_from", "seq_answered", "version"},
         "jobs_chat": {
             "id_chat",
-            "is_urgent",
+            "is_summary_prioritized",
             "type_job",
             "status",
             "id_lease",

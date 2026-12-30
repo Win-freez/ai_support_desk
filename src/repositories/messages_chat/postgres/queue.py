@@ -19,5 +19,5 @@ class QueueMessagesChat(Protocol):
         id_lease: UUID,
         version: int,
         is_summary: bool,
-        is_urgent: bool,
+        is_summary_prioritized: bool,
     ) -> bool: ...
