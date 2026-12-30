@@ -119,6 +119,61 @@ async def test_migration_round_trip(database: SettingsPostgres) -> None:
 
 
 @pytest.mark.usefixtures("database")
+def test_http_api(monkeypatch: pytest.MonkeyPatch) -> None:
+    from time import monotonic, sleep
+
+    from fastapi.testclient import TestClient
+
+    from src.main import create_app
+
+    monkeypatch.setenv("DESK_DEMO", "true")
+    monkeypatch.setenv("DESK_DEBOUNCE_SECONDS", "0.1")
+    monkeypatch.setenv("DESK_API_KEYS", '{"alice":"alice-test","bob":"bob-test"}')
+    with TestClient(create_app()) as client:
+        assert client.get("/healthcheck").status_code == 200
+        assert client.get("/v1/chats").status_code == 401
+        client.headers["Authorization"] = "Bearer alice-test"
+        created = client.post("/v1/chats", json={"title": "Test"})
+        assert created.status_code == 201
+        path = "/v1/chats/" + created.json()["id"]
+        assert client.get(path).json()["status"] == "ready"
+        assert len(client.get("/v1/chats").json()) == 1
+        invalid = client.post(path + "/messages", json={"content": "   "})
+        assert invalid.status_code == 422
+        assert invalid.json() == {"detail": "Invalid chat input"}
+        oversized = client.post(path + "/messages", json={"content": "x" * 10000})
+        assert oversized.status_code == 413
+        assert oversized.json() == {"detail": "Input token budget exceeded"}
+        sent = client.post(
+            path + "/messages", json={"content": "Hi", "id_message_external": "m1"}
+        )
+        assert sent.status_code == 202
+        assert sent.json()["id_chat"] == created.json()["id"]
+        assert sent.json()["id_message_external"] == "m1"
+        repeated = client.post(
+            path + "/messages", json={"content": "Hi", "external_message_id": "m1"}
+        )
+        assert repeated.json()["id"] == sent.json()["id"]
+        conflict = client.post(
+            path + "/messages", json={"content": "Other", "id_message_external": "m1"}
+        )
+        assert conflict.status_code == 409
+        assert conflict.json() == {
+            "detail": "Message ID already used for different content"
+        }
+        deadline = monotonic() + 5
+        while client.get(path).json()["status"] == "pending" and monotonic() < deadline:
+            sleep(0.05)
+        history = client.get(path + "/messages").json()
+        assert [m["role"] for m in history] == ["user", "assistant"]
+        client.headers["Authorization"] = "Bearer bob-test"
+        missing = client.get(path + "/messages")
+        assert missing.status_code == 404
+        assert missing.json() == {"detail": "Chat not found"}
+        assert client.get("/v1/chats").json() == []
+
+
+@pytest.mark.usefixtures("database")
 async def test_long_chat_memory_is_local_and_continues() -> None:
     from src.applications.chats import (
         ApplicationChatCreate,

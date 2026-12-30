@@ -4,6 +4,12 @@ from importlib.util import resolve_name
 from pathlib import Path
 
 from src.applications.llm.generate_text import ApplicationTextGenerate
+from src.domains.chats.exceptions import (
+    ExceptionChatConflict,
+    ExceptionChatNotFound,
+    ExceptionRequestTooLarge,
+)
+from src.main import create_app
 from src.repositories.llm.base.repository import CounterTokensBase, RepositoryLLMBase
 from src.utils.fastapi.application import Application
 
@@ -83,6 +89,33 @@ def test_application_and_repository_contracts() -> None:
         public = {key for key in vars(contract) if not key.startswith("_")}
         assert public and public == contract.__abstractmethods__
         assert "__init__" not in vars(contract)
+
+
+def test_fastapi_routers_do_not_define_pydantic_schemas() -> None:
+    for path in (SRC / "adapters/fastapi").rglob("*.py"):
+        if not any(target == "fastapi.APIRouter" for _, target in imports(path)):
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        schemas = [
+            node.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ClassDef)
+            if any(
+                ast.unparse(base).split(".")[-1] == "BaseModel" for base in node.bases
+            )
+        ]
+        assert not schemas, f"{path.relative_to(ROOT)}: {schemas}"
+
+
+def test_fastapi_registers_chat_handlers_from_separate_module() -> None:
+    handlers = create_app().exception_handlers
+    for exception in (
+        ExceptionChatNotFound,
+        ExceptionChatConflict,
+        ExceptionRequestTooLarge,
+        ValueError,
+    ):
+        assert handlers[exception].__module__ == "src.utils.fastapi.handlers"
 
 
 def test_exceptions_live_in_exceptions_modules() -> None:
