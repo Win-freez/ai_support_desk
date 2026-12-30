@@ -1,0 +1,5 @@
+PostgreSQL migrations use SettingsPostgres and the same environment variables
+as the API (POSTGRES_HOST, POSTGRES_PORT, POSTGRES_USER, POSTGRES_PASSWORD,
+POSTGRES_DB). Run alembic upgrade head. Offline SQL generation needs no credentials.
+Create the next revision with alembic revision -m "description" and implement
+both upgrade and downgrade. The first downgrade drops all chat data.
