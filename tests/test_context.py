@@ -1,0 +1,94 @@
+from datetime import UTC, datetime
+from uuid import uuid4
+
+import pytest
+
+from src.domains.chats.builder_context import BuilderContext
+from src.domains.chats.exceptions import (
+    ExceptionMemoryInvalid,
+    ExceptionRequestTooLarge,
+)
+from src.domains.chats.memory import MemoryConversation
+from src.repositories.memory_chat.base.dtos import DTOFact, DTOMemory
+from src.repositories.messages_chat.base.dtos import DTOMessage
+
+NOW = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def message(seq: int, content: str) -> DTOMessage:
+    return DTOMessage(
+        uuid4(), uuid4(), seq, "user" if seq % 2 else "assistant", content, 1, None, NOW
+    )
+
+
+def test_selects_only_complete_recent_turns() -> None:
+    history = [
+        message(1, "old"),
+        message(2, "reply"),
+        message(3, "abc"),
+        message(4, "def"),
+    ]
+    builder = BuilderContext(10)
+    result = builder.build(
+        history,
+        "last",
+        DTOMemory(),
+        lambda prompt, history: len(prompt) + sum(len(text) for _, text in history),
+    )
+    assert result.history == (("user", "abc"), ("assistant", "def"))
+    assert result.is_compact
+    with pytest.raises(ExceptionRequestTooLarge):
+        builder.build([], "x" * 11, DTOMemory(), lambda p, h: len(p))
+
+
+def test_memory_keeps_current_prompt_and_source() -> None:
+    memory = DTOMemory("prior", (DTOFact("browser", "Safari", 1, NOW),), 2, 1)
+    result = BuilderContext(500).build(
+        [message(3, "test"), message(4, "ok")],
+        "now",
+        memory,
+        lambda p, h: len(p) + sum(len(text) for _, text in h),
+    )
+    assert result.history[0][0] == "user"
+    assert "prior" in result.history[0][1] and "Safari" in result.history[0][1]
+    assert result.history[-1] == ("assistant", "ok")
+
+
+def test_memory_replaces_corrected_fact_and_rejects_bad_sources() -> None:
+    old = DTOMemory("prior", (DTOFact("browser", "Safari", 1, NOW),), 2, 1)
+    batch = [message(3, "Chrome"), message(4, "ok")]
+    reply = '{"summary":"now Chrome","facts":[{"key":"browser","value":"Chrome","seq_source":3}]}'
+    memory = MemoryConversation(old)
+    updated = memory.apply_summary(reply, batch).snapshot
+    assert updated.facts == (DTOFact("browser", "Chrome", 3, NOW),)
+    assert updated.seq_summarized == 4 and updated.version == 2
+    for invalid in (
+        "oops",
+        "{}",
+        reply.replace(":3", ":77"),
+        reply.replace(":3", ":1"),
+    ):
+        with pytest.raises(ExceptionMemoryInvalid):
+            memory.apply_summary(invalid, batch)
+
+
+def test_latest_exchange_wins_when_memory_would_displace_it() -> None:
+    result = BuilderContext(100).build(
+        [message(3, "Which browser are you using?"), message(4, "A or B?")],
+        "B",
+        DTOMemory("x" * 27, (), 2, 1),
+        lambda prompt, history: len(prompt) + sum(len(text) for _, text in history),
+    )
+    assert result.history[-1] == ("assistant", "A or B?")
+
+
+def test_context_thresholds() -> None:
+    for size, compact, urgent in [
+        (69, False, False),
+        (70, True, False),
+        (85, True, True),
+    ]:
+        result = BuilderContext(100).build(
+            [], "x" * size, DTOMemory(), lambda text, history: len(text)
+        )
+        assert result.is_compact is compact and result.is_urgent is urgent
