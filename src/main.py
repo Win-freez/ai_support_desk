@@ -1,8 +1,13 @@
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from dishka import AsyncContainer
+from dishka.integrations.fastapi import setup_dishka
+from fastapi import FastAPI
 
+from src.adapters.fastapi.healthcheck.routers import router as router_healthcheck
+from src.adapters.fastapi.lifespan import lifespan
 from src.ioc.container import create_container, create_container_chats
 from src.ioc.settings import SettingsChats, SettingsLLM
 from src.repositories.llm.online.settings import SettingsClientOpenAI
@@ -31,3 +36,29 @@ async def create_application_chats(
         yield container
     finally:
         await container.close()
+
+
+def create_app() -> FastAPI:
+    settings = SettingsChats()
+    keys = settings.get_keys_api()
+    client = None
+    llm = None
+    if not settings.is_demo:
+        llm = SettingsLLM()
+        mode = os.getenv("OPENAI_API_MODE", "chat_completions")
+        if mode not in ("chat_completions", "responses"):
+            raise ValueError("Invalid OPENAI_API_MODE")
+        client = SettingsClientOpenAI(
+            url_base=os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1"),
+            key_api=os.environ["OPENAI_API_KEY"],
+            mode_api="responses" if mode == "responses" else "chat_completions",
+        )
+    container = create_container_chats(settings, llm, client)
+
+    app = FastAPI(title="AI Support Desk", lifespan=lifespan)
+    app.state.keys = keys
+    app.state.is_demo = settings.is_demo
+    app.include_router(router_healthcheck)
+    setup_dishka(container, app)
+
+    return app

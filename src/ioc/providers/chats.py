@@ -1,10 +1,11 @@
 import asyncio
 from collections.abc import AsyncIterator
 
-from dishka import Provider, Scope, from_context, provide
+from dishka import AsyncContainer, Provider, Scope, from_context, provide
 from sqlalchemy import Table
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from src.adapters.workers.chats import WorkerChats
 from src.applications.chats import (
     ApplicationChatCreate,
     ApplicationChatGet,
@@ -46,6 +47,12 @@ class ProviderDemo(Provider):
 class ProviderChats(Provider):
     scope = Scope.APP
     settings = from_context(provides=SettingsChats)
+
+    @provide
+    def get_worker_chats(
+        self, container: AsyncContainer, settings: SettingsChats
+    ) -> WorkerChats:
+        return WorkerChats(container, count_workers=settings.workers)
 
     @provide
     def get_settings_postgres(self) -> SettingsPostgres:
