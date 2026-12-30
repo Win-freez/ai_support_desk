@@ -1,10 +1,11 @@
 [project]
 name = "ai-support-desk"
 version = "0.1.0"
-description = "Add your description here"
+description = "AI Support Desk with asynchronous LLM text generation"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "dishka>=1.6,<2",
     "openai>=3.66.0",
     "pydantic-settings>=2.16.4",
     "tiktoken>=0.14.0",
@@ -14,6 +15,8 @@ dependencies = [
 dev = [
     "mypy>=2.4.1",
     "pre-commit>=4.7.0",
+    "pytest>=8",
+    "pytest-asyncio>=1",
     "ruff>=0.17.6",
 ]
 
@@ -26,5 +29,15 @@ select = ["E4", "E7", "E9", "F", "I", "UP", "B"]
 
 [tool.mypy]
 python_version = "3.12"
+plugins = ["pydantic.mypy"]
 strict = true
 exclude = [".venv", ".git"]
+
+[tool.pydantic-mypy]
+init_typed = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+pythonpath = ["."]
+testpaths = ["tests"]
+asyncio_default_fixture_loop_scope = "function"
