@@ -9,7 +9,10 @@ from alembic.migration import MigrationContext
 from sqlalchemy import Connection, func, inspect, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from src.repositories.chats.base.enums import StatusJobChat, TypeJobChat
+from src.repositories.chats.base.repository import RepositoryJobsChatBase
 from src.repositories.chats.postgres.models import Chat as ModelChat
+from src.repositories.chats.postgres.models import JobChat
 from src.utils.postgres.database import create_engine_db
 from src.utils.postgres.settings import SettingsPostgres
 
@@ -72,7 +75,6 @@ async def test_lease_and_stale_reply() -> None:
     )
     from src.ioc.settings import SettingsChats
     from src.main import create_application_chats
-    from src.repositories.chats.base.repository import RepositoryChatsBase
     from src.repositories.messages_chat.base.repository import (
         RepositoryMessagesChatBase,
     )
@@ -85,11 +87,11 @@ async def test_lease_and_stale_reply() -> None:
         send = await scope.get(ApplicationMessageSend)
         chat = await create.run("alice")
         await send.run(DTOMessageIncoming("alice", chat.id, "old"))
-        chats = await scope.get(RepositoryChatsBase)
+        jobs = await scope.get(RepositoryJobsChatBase)
         messages = await scope.get(RepositoryMessagesChatBase)
-        job = await chats.claim_job()
+        job = await jobs.claim_job()
         assert job is not None
-        assert await chats.claim_job() is None
+        assert await jobs.claim_job() is None
         await send.run(DTOMessageIncoming("alice", chat.id, "correction"))
         assert (
             await messages.add_reply(
@@ -97,8 +99,8 @@ async def test_lease_and_stale_reply() -> None:
             )
             is None
         )
-        await chats.release_job(job)
-        new = await chats.claim_job()
+        await jobs.release_job(job)
+        new = await jobs.claim_job()
         assert new and new.chat.version == 2
 
 
@@ -115,7 +117,7 @@ async def test_migration_round_trip(database: SettingsPostgres) -> None:
             revision = await db.run_sync(
                 lambda conn: MigrationContext.configure(conn).get_current_revision()
             )
-            assert revision == "0001"
+            assert revision == "0002"
 
 
 @pytest.mark.usefixtures("database")
@@ -261,28 +263,30 @@ async def test_retry_limit_and_manual_recovery() -> None:
         app() as scope,
     ):
         chats = await scope.get(RepositoryChatsBase)
+        jobs = await scope.get(RepositoryJobsChatBase)
         chat = await (await scope.get(ApplicationChatCreate)).run("alice")
         await (await scope.get(ApplicationMessageSend)).run(
             DTOMessageIncoming("alice", chat.id, "question")
         )
         for _ in range(3):
-            job = await chats.claim_job()
+            job = await jobs.claim_job()
             assert job is not None
-            await chats.release_job(job, is_failed=True)
+            await jobs.release_job(job, is_failed=True)
             async with (await app.get(AsyncEngine)).begin() as db:
                 await db.execute(
-                    update(ModelChat)
+                    update(JobChat)
                     .where(
-                        ModelChat.id == chat.id,
-                        ModelChat.datetime_reply_due.is_not(None),
+                        JobChat.id_chat == chat.id,
+                        JobChat.type_job == TypeJobChat.GENERATE_REPLY,
+                        JobChat.status == StatusJobChat.PENDING,
                     )
-                    .values(datetime_reply_due=func.now())
+                    .values(datetime_scheduled=func.now())
                 )
-        assert await chats.claim_job() is None
+        assert await jobs.claim_job() is None
         failed = await chats.get_chat("alice", chat.id)
         assert failed and failed.status == "failed"
         assert await (await scope.get(ApplicationReplyRetry)).run(("alice", chat.id))
-        assert await chats.claim_job()
+        assert await jobs.claim_job()
 
 
 @pytest.mark.usefixtures("database")
@@ -325,12 +329,13 @@ async def test_invalid_summary_stops_retrying_without_losing_history(
             assert await process.run()
             async with (await container.get(AsyncEngine)).begin() as db:
                 await db.execute(
-                    update(ModelChat)
+                    update(JobChat)
                     .where(
-                        ModelChat.id == chat.id,
-                        ModelChat.datetime_summary_due.is_not(None),
+                        JobChat.id_chat == chat.id,
+                        JobChat.type_job == TypeJobChat.SUMMARIZE_CHAT,
+                        JobChat.status == StatusJobChat.PENDING,
                     )
-                    .values(datetime_summary_due=func.now())
+                    .values(datetime_scheduled=func.now())
                 )
         assert not await process.run()
         memory = await scope.get(RepositoryMemoryChatBase)
@@ -355,16 +360,15 @@ async def test_batch_uses_max_wait_and_does_not_extend_on_retry() -> None:
     from src.domains.chats.exceptions import ExceptionChatConflict
     from src.ioc.settings import SettingsChats
     from src.main import create_application_chats
-    from src.repositories.chats.base.repository import RepositoryChatsBase
 
     settings = SettingsChats(debounce_seconds=60, timeout_batch_seconds=120)
     async with create_application_chats(settings) as app, app() as scope:
-        chats = await scope.get(RepositoryChatsBase)
+        jobs = await scope.get(RepositoryJobsChatBase)
         chat = await (await scope.get(ApplicationChatCreate)).run("alice")
         send = await scope.get(ApplicationMessageSend)
         data = DTOMessageIncoming("alice", chat.id, "start", "m1")
         first = await send.run(data)
-        assert not await chats.claim_job()
+        assert not await jobs.claim_job()
         async with (await app.get(AsyncEngine)).begin() as db:
             await db.execute(
                 update(ModelChat)
@@ -372,11 +376,11 @@ async def test_batch_uses_max_wait_and_does_not_extend_on_retry() -> None:
                 .values(datetime_pending_from=func.now() - timedelta(seconds=121))
             )
         assert (await send.run(data)).id == first.id
-        assert not await chats.claim_job()
+        assert not await jobs.claim_job()
         with pytest.raises(ExceptionChatConflict):
             await send.run(DTOMessageIncoming("alice", chat.id, "changed", "m1"))
         await send.run(DTOMessageIncoming("alice", chat.id, "more", "m2"))
-        job = await chats.claim_job()
+        job = await jobs.claim_job()
         assert job and job.chat.version == 2
 
 
@@ -394,7 +398,9 @@ def test_live_mode_requires_custom_access_keys(monkeypatch: pytest.MonkeyPatch) 
 
 @pytest.mark.parametrize("is_urgent", [False, True])
 @pytest.mark.usefixtures("database")
-async def test_compaction_priority_when_new_message_arrives(is_urgent: bool) -> None:
+async def test_compaction_priority_when_new_message_arrives(
+    is_urgent: bool,
+) -> None:
     from src.applications.chats import (
         ApplicationChatCreate,
         ApplicationMessageSend,
@@ -402,7 +408,6 @@ async def test_compaction_priority_when_new_message_arrives(is_urgent: bool) -> 
     )
     from src.ioc.settings import SettingsChats
     from src.main import create_application_chats
-    from src.repositories.chats.base.repository import RepositoryChatsBase
     from src.repositories.messages_chat.base.repository import (
         RepositoryMessagesChatBase,
     )
@@ -411,12 +416,12 @@ async def test_compaction_priority_when_new_message_arrives(is_urgent: bool) -> 
         create_application_chats(SettingsChats(debounce_seconds=0)) as app,
         app() as scope,
     ):
-        chats = await scope.get(RepositoryChatsBase)
+        jobs = await scope.get(RepositoryJobsChatBase)
         messages = await scope.get(RepositoryMessagesChatBase)
         chat = await (await scope.get(ApplicationChatCreate)).run("alice")
         send = await scope.get(ApplicationMessageSend)
         await send.run(DTOMessageIncoming("alice", chat.id, "question"))
-        job = await chats.claim_job()
+        job = await jobs.claim_job()
         assert job is not None
         await messages.add_reply(
             "alice",
@@ -429,8 +434,10 @@ async def test_compaction_priority_when_new_message_arrives(is_urgent: bool) -> 
             is_urgent=is_urgent,
         )
         await send.run(DTOMessageIncoming("alice", chat.id, "next"))
-        next_job = await chats.claim_job()
-        assert next_job and next_job.is_summary is is_urgent
+        next_job = await jobs.claim_job()
+        assert next_job and next_job.type_job is (
+            TypeJobChat.SUMMARIZE_CHAT if is_urgent else TypeJobChat.GENERATE_REPLY
+        )
 
 
 @pytest.mark.usefixtures("database")
@@ -447,6 +454,7 @@ async def test_message_insert_rollback_and_concurrent_claim() -> None:
     async with create_application_chats(SettingsChats()) as container:
         engine = await container.get(AsyncEngine)
         chats = await container.get(RepositoryChatsBase)
+        jobs = await container.get(RepositoryJobsChatBase)
         messages = await container.get(RepositoryMessagesChatBase)
         chat = await chats.create_chat("alice", "Atomic writes")
         # A failed insert must also roll back the new version and the queued reply.
@@ -455,7 +463,7 @@ async def test_message_insert_rollback_and_concurrent_claim() -> None:
                 "alice", chat.id, 0, "question", -1, "id-1", 0, 10
             )
         assert await chats.get_chat("alice", chat.id) == chat
-        assert await chats.claim_job() is None
+        assert await jobs.claim_job() is None
 
         first = await messages.add_message(
             "alice", chat.id, 0, "question", 1, "id-1", 0, 10
@@ -470,7 +478,7 @@ async def test_message_insert_rollback_and_concurrent_claim() -> None:
             await messages.get_messages("bob", chat.id, after=0, through=2, limit=10)
             == []
         )
-        claims = await asyncio.gather(chats.claim_job(), chats.claim_job())
+        claims = await asyncio.gather(jobs.claim_job(), jobs.claim_job())
         assert sum(job is not None for job in claims) == 1
         assert engine.dialect.is_async
 
@@ -483,7 +491,16 @@ async def test_schema_models_and_column_descriptions(
     from src.utils.postgres.database import Base, get_session_db
 
     tables_expected = {
-        "chats": {"id_user", "id_lease", "seq_answered", "datetime_reply_due"},
+        "chats": {"id_user", "datetime_pending_from", "seq_answered", "version"},
+        "jobs_chat": {
+            "id_chat",
+            "is_urgent",
+            "type_job",
+            "status",
+            "id_lease",
+            "version_chat",
+            "datetime_scheduled",
+        },
         "messages_chat": {"id_chat", "count_tokens", "id_message_external"},
         "memory_chat": {"id_chat", "seq_summarized", "facts"},
     }

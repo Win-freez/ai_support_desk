@@ -13,7 +13,8 @@ from src.applications.chats import (
 )
 from src.main import create_app
 from src.repositories.chats.base.dtos import DTOChat, DTOJob
-from src.repositories.chats.base.repository import RepositoryChatsBase
+from src.repositories.chats.base.enums import TypeJobChat
+from src.repositories.chats.base.repository import RepositoryJobsChatBase
 
 
 @pytest.mark.parametrize("is_summary", [False, True])
@@ -21,17 +22,24 @@ from src.repositories.chats.base.repository import RepositoryChatsBase
 async def test_cancellation_survives_job_release(
     is_summary: bool, result_release: str
 ) -> None:
-    job = DTOJob(chat=Mock(spec=DTOChat), id_lease=uuid4(), is_summary=is_summary)
-    chats = create_autospec(RepositoryChatsBase, instance=True)
-    chats.claim_job.return_value = job
+    job = DTOJob(
+        chat=Mock(spec=DTOChat),
+        id_lease=uuid4(),
+        id=uuid4(),
+        type_job=TypeJobChat.SUMMARIZE_CHAT
+        if is_summary
+        else TypeJobChat.GENERATE_REPLY,
+    )
+    jobs = create_autospec(RepositoryJobsChatBase, instance=True)
+    jobs.claim_job.return_value = job
     if result_release == "failure":
-        chats.release_job.side_effect = ConnectionError("Database unavailable")
+        jobs.release_job.side_effect = ConnectionError("Database unavailable")
     elif result_release == "timeout":
 
-        async def stall_release(job: DTOJob, *, has_more: bool) -> None:
+        async def stall_release(job: DTOJob, *, is_cancelled: bool) -> None:
             await asyncio.Event().wait()
 
-        chats.release_job.side_effect = stall_release
+        jobs.release_job.side_effect = stall_release
     reply = create_autospec(ApplicationReplyGenerate, instance=True)
     summary = create_autospec(ApplicationChatSummarize, instance=True)
     started = asyncio.Event()
@@ -41,14 +49,14 @@ async def test_cancellation_survives_job_release(
         await asyncio.Event().wait()
 
     (summary if is_summary else reply).run.side_effect = wait_for_cancellation
-    process = ApplicationChatProcess(chats, reply, summary)
+    process = ApplicationChatProcess(jobs, reply, summary)
     process.TIMEOUT_RELEASE_SECONDS = 0.01
     task = asyncio.create_task(process.run())
     await asyncio.wait_for(started.wait(), timeout=1)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, timeout=1)
-    chats.release_job.assert_awaited_once_with(job, has_more=is_summary)
+    jobs.release_job.assert_awaited_once_with(job, is_cancelled=True)
 
 
 @pytest.mark.usefixtures("database")

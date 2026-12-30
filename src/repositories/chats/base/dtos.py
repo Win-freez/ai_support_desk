@@ -2,6 +2,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
+from src.repositories.chats.base.enums import TypeJobChat
+
 
 @dataclass(frozen=True, slots=True)
 class DTOChat:
@@ -25,4 +27,5 @@ class DTOChat:
 class DTOJob:
     chat: DTOChat
     id_lease: UUID
-    is_summary: bool
+    id: UUID
+    type_job: TypeJobChat

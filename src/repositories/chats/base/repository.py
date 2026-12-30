@@ -17,12 +17,22 @@ class RepositoryChatsBase(ABC):
     ) -> list[DTOChat]: ...
 
     @abstractmethod
+    async def retry_reply(self, id_user: str, id_chat: UUID) -> bool: ...
+
+
+class RepositoryJobsChatBase(ABC):
+    @abstractmethod
     async def claim_job(self) -> DTOJob | None: ...
 
     @abstractmethod
     async def release_job(
-        self, job: DTOJob, *, is_failed: bool = False, has_more: bool = False
+        self,
+        job: DTOJob,
+        *,
+        is_failed: bool = False,
+        has_more: bool = False,
+        is_cancelled: bool = False,
     ) -> None: ...
 
     @abstractmethod
-    async def retry_reply(self, id_user: str, id_chat: UUID) -> bool: ...
+    async def get_delay(self) -> float: ...

@@ -2,4 +2,9 @@ PostgreSQL migrations use SettingsPostgres and the same environment variables
 as the API (POSTGRES_HOST, POSTGRES_PORT, POSTGRES_USER, POSTGRES_PASSWORD,
 POSTGRES_DB). Run alembic upgrade head. Offline SQL generation needs no credentials.
 Create the next revision with alembic revision -m "description" and implement
-both upgrade and downgrade. The first downgrade drops all chat data.
+both upgrade and downgrade.
+
+Stop all old API and worker processes before applying revision 0002. It moves
+scheduled work into jobs_chat and releases the old leases. Downgrading to 0001
+restores outstanding work in chats and discards job history. Downgrading to
+base drops all chat data.

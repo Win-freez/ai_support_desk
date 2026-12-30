@@ -5,7 +5,7 @@ from sqlalchemy import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-from src.repositories.chats.postgres.models import Chat
+from src.repositories.chats.postgres.models import Chat, JobChat
 from src.repositories.memory_chat.postgres.models import MemoryChat
 from src.repositories.messages_chat.postgres.models import MessageChat
 from src.utils.postgres.database import Base
@@ -14,7 +14,8 @@ from src.utils.postgres.settings import SettingsPostgres
 # Import all mapped tables before comparing the database with Base.metadata.
 target_metadata = Base.metadata
 assert all(
-    model.metadata is target_metadata for model in (Chat, MemoryChat, MessageChat)
+    model.metadata is target_metadata
+    for model in (Chat, MemoryChat, MessageChat, JobChat)
 )
 
 

@@ -2,17 +2,21 @@ from datetime import timedelta
 from typing import Literal
 from uuid import UUID, uuid4
 
-from sqlalchemy import Table, case, exists, func, insert, select, update
+from sqlalchemy import Table, exists, func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src.repositories.messages_chat.base.dtos import DTOMessage
 from src.repositories.messages_chat.base.repository import RepositoryMessagesChatBase
 from src.repositories.messages_chat.postgres.models import MessageChat
+from src.repositories.messages_chat.postgres.queue import QueueMessagesChat
 from src.utils.postgres.database import get_session_db
 
 
 class RepositoryMessagesChatPostgres(RepositoryMessagesChatBase):
-    def __init__(self, engine: AsyncEngine, table_chats: Table) -> None:
+    def __init__(
+        self, engine: AsyncEngine, table_chats: Table, queue: QueueMessagesChat
+    ) -> None:
+        self._queue = queue
         self._table_chats = table_chats
         self._engine = engine
 
@@ -88,14 +92,16 @@ class RepositoryMessagesChatPostgres(RepositoryMessagesChatBase):
                 version=self._table_chats.c.version + 1,
                 datetime_updated=now,
                 datetime_pending_from=datetime_pending_from,
-                datetime_reply_due=func.least(
-                    now + timedelta(seconds=debounce),
-                    datetime_pending_from + timedelta(seconds=timeout_batch),
-                ),
-                count_failures_reply=0,
                 error_last=None,
             )
-            .returning(self._table_chats.c.version)
+            .returning(
+                self._table_chats.c.version,
+                func.least(
+                    now + timedelta(seconds=debounce),
+                    self._table_chats.c.datetime_pending_from
+                    + timedelta(seconds=timeout_batch),
+                ),
+            )
         )
         if id_message_external is not None:
             query = query.where(
@@ -105,12 +111,15 @@ class RepositoryMessagesChatPostgres(RepositoryMessagesChatBase):
                 )
             )
         async with get_session_db(self._engine) as session_db:
-            seq = await session_db.scalar(query)
-            if seq is None:
+            row = (await session_db.execute(query)).one_or_none()
+            if row is None:
                 return None
-            return await self._insert(
+            seq, scheduled = row
+            message = await self._insert(
                 session_db, id_chat, seq, "user", content, tokens, id_message_external
             )
+            await self._queue.schedule_reply(session_db, id_chat, seq, scheduled)
+            return message
 
     async def add_reply(
         self,
@@ -123,43 +132,42 @@ class RepositoryMessagesChatPostgres(RepositoryMessagesChatBase):
         is_summary: bool,
         is_urgent: bool = False,
     ) -> DTOMessage | None:
-        query = (
-            update(self._table_chats)
+        chat = self._table_chats
+        # Единый порядок блокировок для всех команд: сначала чат, затем задание.
+        current = (
+            select(chat.c.id)
             .where(
-                self._table_chats.c.id_user == id_user,
-                self._table_chats.c.id == id_chat,
-                self._table_chats.c.version == version,
-                self._table_chats.c.id_lease == id_lease,
-                self._table_chats.c.version > self._table_chats.c.seq_answered,
+                chat.c.id_user == id_user,
+                chat.c.id == id_chat,
+                chat.c.version == version,
+                chat.c.version > chat.c.seq_answered,
             )
-            .values(
-                version=self._table_chats.c.version + 1,
-                seq_answered=self._table_chats.c.version + 1,
-                datetime_updated=func.now(),
-                datetime_pending_from=None,
-                datetime_reply_due=None,
-                id_lease=None,
-                datetime_lease_until=None,
-                count_failures_reply=0,
-                count_failures_summary=case(
-                    (self._table_chats.c.datetime_summary_due.is_(None), 0),
-                    else_=self._table_chats.c.count_failures_summary,
-                ),
-            )
-            .returning(self._table_chats.c.version)
+            .with_for_update()
         )
-        if is_summary:
-            query = query.values(
-                datetime_summary_due=func.coalesce(
-                    self._table_chats.c.datetime_summary_due, func.now()
+        async with get_session_db(self._engine) as session_db:
+            if await session_db.scalar(current) is None:
+                return None
+            if not await self._queue.complete_reply(
+                session_db,
+                id_chat,
+                id_lease,
+                version,
+                is_summary,
+                is_urgent,
+            ):
+                return None
+            seq = version + 1
+            await session_db.execute(
+                update(chat)
+                .where(chat.c.id == id_chat)
+                .values(
+                    version=seq,
+                    seq_answered=seq,
+                    datetime_updated=func.now(),
+                    datetime_pending_from=None,
+                    error_last=None,
                 )
             )
-        if is_urgent:
-            query = query.values(is_summary_urgent=True)
-        async with get_session_db(self._engine) as session_db:
-            seq = await session_db.scalar(query)
-            if seq is None:
-                return None
             return await self._insert(
                 session_db, id_chat, seq, "assistant", content, tokens, None
             )

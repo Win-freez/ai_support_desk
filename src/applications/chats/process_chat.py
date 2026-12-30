@@ -3,7 +3,8 @@ import logging
 
 from src.applications.chats.generate_reply import ApplicationReplyGenerate
 from src.applications.chats.summarize_chat import ApplicationChatSummarize
-from src.repositories.chats.base.repository import RepositoryChatsBase
+from src.repositories.chats.base.enums import TypeJobChat
+from src.repositories.chats.base.repository import RepositoryJobsChatBase
 from src.utils.fastapi.application import Application
 
 logger = logging.getLogger(__name__)
@@ -14,42 +15,45 @@ class ApplicationChatProcess(Application[None, bool]):
 
     def __init__(
         self,
-        chats: RepositoryChatsBase,
+        jobs: RepositoryJobsChatBase,
         reply: ApplicationReplyGenerate,
         summary: ApplicationChatSummarize,
     ) -> None:
-        self._chats = chats
+        self._jobs = jobs
         self._reply = reply
         self._summary = summary
 
     async def run(self, data: None = None) -> bool:
-        job = await self._chats.claim_job()
+        job = await self._jobs.claim_job()
         if job is None:
             return False
         try:
             async with asyncio.timeout(240):
-                if job.is_summary:
-                    has_more = await self._summary.run(job)
-                    await self._chats.release_job(job, has_more=has_more)
-                elif await self._reply.run(job) is None:
-                    await self._chats.release_job(job)
+                match job.type_job:
+                    case TypeJobChat.GENERATE_REPLY:
+                        saved = await self._reply.run(job)
+                        if saved is None:
+                            await self._jobs.release_job(job)
+                    case TypeJobChat.SUMMARIZE_CHAT:
+                        has_more = await self._summary.run(job)
+                        await self._jobs.release_job(job, has_more=has_more)
         except asyncio.CancelledError:
             # При сбое PostgreSQL захват истечёт сам. Воркер должен завершиться.
             try:
                 async with asyncio.timeout(self.TIMEOUT_RELEASE_SECONDS):
-                    await self._chats.release_job(job, has_more=job.is_summary)
+                    await self._jobs.release_job(job, is_cancelled=True)
             except Exception as error:
                 logger.warning(
-                    "Job release failed during cancellation: summary=%s category=%s",
-                    job.is_summary,
+                    "Job release failed during cancellation: type_job=%s category=%s",
+                    job.type_job,
                     type(error).__name__,
                 )
             raise
         except Exception as error:
             logger.warning(
-                "Chat processing failed: summary=%s category=%s",
-                job.is_summary,
+                "Chat processing failed: type_job=%s category=%s",
+                job.type_job,
                 type(error).__name__,
             )
-            await self._chats.release_job(job, is_failed=True)
+            await self._jobs.release_job(job, is_failed=True)
         return True

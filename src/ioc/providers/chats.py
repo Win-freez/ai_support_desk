@@ -20,8 +20,13 @@ from src.applications.chats import (
 from src.domains.chats.dtos import DTOPolicyChat
 from src.domains.chats.service import DomainChats
 from src.ioc.settings import SettingsChats, SettingsLLM
-from src.repositories.chats.base.repository import RepositoryChatsBase
-from src.repositories.chats.postgres.models import Chat
+from src.repositories.chats.base.repository import (
+    RepositoryChatsBase,
+    RepositoryJobsChatBase,
+)
+from src.repositories.chats.postgres.jobs import RepositoryJobsChatPostgres
+from src.repositories.chats.postgres.models import Chat, JobChat
+from src.repositories.chats.postgres.outbox import OutboxChatPostgres
 from src.repositories.chats.postgres.repository import RepositoryChatsPostgres
 from src.repositories.llm.base.repository import CounterTokensBase, RepositoryLLMBase
 from src.repositories.llm.online.demo import CounterTokensDemo, RepositoryLLMDemo
@@ -94,10 +99,22 @@ class ProviderChats(Provider):
         """Связь с таблицей владельцев без импортов между репозиториями."""
         return Chat.metadata.tables[Chat.__tablename__]
 
-    messages = provide(
-        RepositoryMessagesChatPostgres, provides=RepositoryMessagesChatBase
-    )
-    memory = provide(RepositoryMemoryChatPostgres, provides=RepositoryMemoryChatBase)
+    jobs = provide(RepositoryJobsChatPostgres, provides=RepositoryJobsChatBase)
+
+    @provide
+    def get_messages_chat(
+        self, engine: AsyncEngine, table_chats: Table
+    ) -> RepositoryMessagesChatBase:
+        return RepositoryMessagesChatPostgres(engine, table_chats, OutboxChatPostgres())
+
+    @provide
+    def get_memory_chat(
+        self, engine: AsyncEngine, table_chats: Table
+    ) -> RepositoryMemoryChatBase:
+        return RepositoryMemoryChatPostgres(
+            engine, table_chats, JobChat.metadata.tables[JobChat.__tablename__]
+        )
+
     service = provide(DomainChats, scope=Scope.REQUEST)
     create = provide(ApplicationChatCreate, scope=Scope.REQUEST)
     get = provide(ApplicationChatGet, scope=Scope.REQUEST)
