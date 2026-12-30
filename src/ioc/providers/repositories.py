@@ -1,31 +1,32 @@
+import asyncio
 from collections.abc import AsyncIterator
 
 from dishka import Provider, Scope, from_context, provide
 from openai import AsyncOpenAI
 
-from src.ioc.settings import LLMSettings
-from src.repositories.llm.base.abc import LLMRepository, TokenCounter
-from src.repositories.llm.online.openai import OpenAILLMRepository
-from src.repositories.llm.online.settings import OpenAIClientSettings
-from src.repositories.llm.online.token_counter import OpenAITokenCounter
-from src.utils.tokenization.tiktoken import TiktokenTokenizer
+from src.ioc.settings import SettingsLLM
+from src.repositories.llm.base.repository import CounterTokensBase, RepositoryLLMBase
+from src.repositories.llm.online.counter_tokens import CounterTokensOpenAI
+from src.repositories.llm.online.repository import RepositoryLLMOpenAI
+from src.repositories.llm.online.settings import SettingsClientOpenAI
+from src.utils.tokenization.tiktoken import TokenizerTiktoken
 
 
-class RepositoryProvider(Provider):
+class ProviderRepositories(Provider):
     scope = Scope.APP
 
-    llm_settings = from_context(provides=LLMSettings)
-    client_settings = from_context(provides=OpenAIClientSettings)
+    settings_llm = from_context(provides=SettingsLLM)
+    settings_client = from_context(provides=SettingsClientOpenAI)
 
     @provide
-    async def openai_client(
-        self, settings: OpenAIClientSettings
+    async def get_client_openai(
+        self, settings: SettingsClientOpenAI
     ) -> AsyncIterator[AsyncOpenAI]:
         client = AsyncOpenAI(
-            base_url=settings.base_url,
-            api_key=settings.api_key,
+            base_url=settings.url_base,
+            api_key=settings.key_api,
             timeout=settings.timeout_seconds,
-            max_retries=settings.max_retries,
+            max_retries=settings.limit_retries,
         )
         try:
             yield client
@@ -33,8 +34,8 @@ class RepositoryProvider(Provider):
             await client.close()
 
     @provide
-    def tokenizer(self, settings: LLMSettings) -> TiktokenTokenizer:
-        return TiktokenTokenizer(settings.model)
+    async def get_tokenizer(self, settings: SettingsLLM) -> TokenizerTiktoken:
+        return await asyncio.to_thread(TokenizerTiktoken, settings.model)
 
-    repository = provide(OpenAILLMRepository, provides=LLMRepository)
-    counter = provide(OpenAITokenCounter, provides=TokenCounter)
+    repository = provide(RepositoryLLMOpenAI, provides=RepositoryLLMBase)
+    counter = provide(CounterTokensOpenAI, provides=CounterTokensBase)

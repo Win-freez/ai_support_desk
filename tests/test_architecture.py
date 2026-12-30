@@ -3,8 +3,8 @@ from collections.abc import Iterator
 from importlib.util import resolve_name
 from pathlib import Path
 
-from src.applications.llm.generate_text import GenerateText
-from src.repositories.llm.base.abc import LLMRepository, TokenCounter
+from src.applications.llm.generate_text import ApplicationTextGenerate
+from src.repositories.llm.base.repository import CounterTokensBase, RepositoryLLMBase
 from src.utils.fastapi.application import Application
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,7 +35,11 @@ def allowed_import(source: Path, target: str) -> bool:
     layer, package = source.parts[:2]
     match target.split("."):
         case ["src", "repositories", repo, "base", contract, *_] if layer == "domains":
-            return repo == package and contract in {"abc", "dto"}
+            owned = {"chats": {"chats", "messages_chat", "memory_chat"}}
+            return repo in owned.get(package, {package}) and contract in {
+                "repository",
+                "dtos",
+            }
         case ["src", "repositories", *_] if layer == "domains":
             return False
         case ["src", dest, owner, *_] if dest == layer and layer in {
@@ -47,7 +51,16 @@ def allowed_import(source: Path, target: str) -> bool:
             return dest in ALLOWED[layer]
         case ["dishka", *_]:
             return layer == "adapters"
-        case ["openai" | "tiktoken" | "fastapi" | "pydantic_settings", *_]:
+        case [
+            "openai"
+            | "tiktoken"
+            | "fastapi"
+            | "asyncpg"
+            | "psycopg"
+            | "psycopg_pool"
+            | "pydantic_settings",
+            *_,
+        ]:
             return layer not in {"domains", "applications"}
         case _:
             return True
@@ -65,8 +78,51 @@ def test_layer_dependencies() -> None:
 
 
 def test_application_and_repository_contracts() -> None:
-    assert issubclass(GenerateText, Application)
-    for contract in (Application, LLMRepository, TokenCounter):
+    assert issubclass(ApplicationTextGenerate, Application)
+    for contract in (Application, RepositoryLLMBase, CounterTokensBase):
         public = {key for key in vars(contract) if not key.startswith("_")}
         assert public and public == contract.__abstractmethods__
         assert "__init__" not in vars(contract)
+
+
+def test_exceptions_live_in_exceptions_modules() -> None:
+    misplaced = []
+    for path in SRC.rglob("*.py"):
+        if path.name == "exceptions.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ClassDef):
+                continue
+            if node.name.startswith("Exception") or any(
+                ast.unparse(base).endswith(("Error", "Exception"))
+                for base in node.bases
+            ):
+                misplaced.append(f"{path.relative_to(ROOT)}:{node.lineno} {node.name}")
+    assert not misplaced, "\n".join(misplaced)
+
+
+def test_data_only_dataclasses_live_in_dto_modules() -> None:
+    misplaced = []
+    for layer in ("applications", "domains", "repositories"):
+        for path in (SRC / layer).rglob("*.py"):
+            if path.name in {"dtos.py", "settings.py"}:
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in tree.body:
+                if not isinstance(node, ast.ClassDef):
+                    continue
+                if any(
+                    isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    for item in node.body
+                ):
+                    continue
+                for decorator in node.decorator_list:
+                    name = (
+                        decorator.func if isinstance(decorator, ast.Call) else decorator
+                    )
+                    if ast.unparse(name) in {"dataclass", "dataclasses.dataclass"}:
+                        misplaced.append(
+                            f"{path.relative_to(ROOT)}:{node.lineno} {node.name}"
+                        )
+    assert not misplaced, "\n".join(misplaced)

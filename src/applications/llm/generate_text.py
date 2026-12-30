@@ -1,12 +1,12 @@
-from src.domains.llm.service import LLMService
-from src.repositories.llm.base.dto import LLMRequest, LLMResponse
+from src.domains.llm.service import DomainLLM
+from src.repositories.llm.base.dtos import DTOMessageLLM, DTORequestLLM, DTOResponseLLM
 from src.utils.fastapi.application import Application
 
 
-class GenerateText(Application[str, LLMResponse]):
+class ApplicationTextGenerate(Application[str, DTOResponseLLM]):
     def __init__(
         self,
-        service: LLMService,
+        service: DomainLLM,
         *,
         model: str,
         temperature: float | None,
@@ -17,23 +17,51 @@ class GenerateText(Application[str, LLMResponse]):
         self._temperature = temperature
         self._top_p = top_p
 
+    def build_request(
+        self,
+        prompt: str,
+        *,
+        prompt_system: str | None = None,
+        limit_tokens_output: int | None = None,
+        history: tuple[DTOMessageLLM, ...] = (),
+    ) -> DTORequestLLM:
+        return DTORequestLLM(
+            history=history,
+            model=self._model,
+            prompt=prompt,
+            prompt_system=prompt_system,
+            limit_tokens_output=(
+                self._service.limit_tokens_output
+                if limit_tokens_output is None
+                else limit_tokens_output
+            ),
+            temperature=self._temperature,
+            top_p=self._top_p,
+        )
+
+    def count_tokens(
+        self,
+        prompt: str,
+        *,
+        prompt_system: str | None = None,
+        history: tuple[DTOMessageLLM, ...] = (),
+    ) -> int:
+        return self._service.count_tokens(
+            self.build_request(prompt, prompt_system=prompt_system, history=history)
+        )
+
     async def run(
         self,
         prompt: str,
         *,
-        system_prompt: str | None = None,
-        max_output_tokens: int | None = None,
-    ) -> LLMResponse:
-        request = LLMRequest(
-            model=self._model,
-            prompt=prompt,
-            system_prompt=system_prompt,
-            max_output_tokens=(
-                self._service.max_output_tokens
-                if max_output_tokens is None
-                else max_output_tokens
-            ),
-            temperature=self._temperature,
-            top_p=self._top_p,
+        prompt_system: str | None = None,
+        limit_tokens_output: int | None = None,
+        history: tuple[DTOMessageLLM, ...] = (),
+    ) -> DTOResponseLLM:
+        request = self.build_request(
+            prompt,
+            prompt_system=prompt_system,
+            limit_tokens_output=limit_tokens_output,
+            history=history,
         )
         return await self._service.generate(request)

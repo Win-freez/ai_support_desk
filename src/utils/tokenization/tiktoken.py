@@ -1,7 +1,7 @@
 import tiktoken
 
 
-class TiktokenTokenizer:
+class TokenizerTiktoken:
     def __init__(self, model: str) -> None:
         try:
             self._encoding = tiktoken.encoding_for_model(model)

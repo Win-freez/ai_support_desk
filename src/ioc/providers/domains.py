@@ -1,18 +1,21 @@
 from dishka import Provider, Scope, provide
 
-from src.domains.llm.service import LLMService
-from src.ioc.settings import LLMSettings
-from src.repositories.llm.base.abc import LLMRepository, TokenCounter
+from src.domains.llm.service import DomainLLM
+from src.ioc.settings import SettingsLLM
+from src.repositories.llm.base.repository import CounterTokensBase, RepositoryLLMBase
 
 
-class DomainProvider(Provider):
+class ProviderDomains(Provider):
     @provide(scope=Scope.REQUEST)
-    def llm_service(
-        self, repository: LLMRepository, counter: TokenCounter, settings: LLMSettings
-    ) -> LLMService:
-        return LLMService(
+    def get_domain_llm(
+        self,
+        repository: RepositoryLLMBase,
+        counter: CounterTokensBase,
+        settings: SettingsLLM,
+    ) -> DomainLLM:
+        return DomainLLM(
             repository,
             counter,
-            max_input_tokens=settings.max_input_tokens,
-            max_output_tokens=settings.max_output_tokens,
+            limit_tokens_input=settings.limit_tokens_input,
+            limit_tokens_output=settings.limit_tokens_output,
         )

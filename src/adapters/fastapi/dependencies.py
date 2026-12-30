@@ -1,5 +1,5 @@
 from dishka import FromDishka
 
-from src.applications.llm.generate_text import GenerateText
+from src.applications.llm.generate_text import ApplicationTextGenerate
 
-GenerateTextDep = FromDishka[GenerateText]
+GenerateTextDep = FromDishka[ApplicationTextGenerate]

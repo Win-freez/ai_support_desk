@@ -1,47 +1,48 @@
 import pytest
 
-from src.applications.llm.generate_text import GenerateText
-from src.domains.llm.service import InputTokenLimitExceeded, LLMService
-from src.ioc.settings import LLMSettings
-from src.repositories.llm.base.abc import LLMRepository, TokenCounter
-from src.repositories.llm.base.dto import LLMRequest, LLMResponse
+from src.applications.llm.generate_text import ApplicationTextGenerate
+from src.domains.llm.exceptions import ExceptionLimitTokensInput
+from src.domains.llm.service import DomainLLM
+from src.ioc.settings import SettingsLLM
+from src.repositories.llm.base.dtos import DTORequestLLM, DTOResponseLLM
+from src.repositories.llm.base.repository import CounterTokensBase, RepositoryLLMBase
 
 
-class RecordingRepository(LLMRepository):
+class RepositoryLLMRecording(RepositoryLLMBase):
     def __init__(self) -> None:
-        self.requests: list[LLMRequest] = []
+        self.requests: list[DTORequestLLM] = []
 
-    async def generate(self, request: LLMRequest) -> LLMResponse:
+    async def generate(self, request: DTORequestLLM) -> DTOResponseLLM:
         self.requests.append(request)
-        return LLMResponse("Done", request.model, "stop", None, None, None)
+        return DTOResponseLLM("Done", request.model, "stop", None, None, None)
 
 
-class CharacterCounter(TokenCounter):
-    def count_request_tokens(self, request: LLMRequest) -> int:
-        return len(request.prompt) + len(request.system_prompt or "")
-
-
-@pytest.fixture
-def repository() -> RecordingRepository:
-    return RecordingRepository()
+class CounterCharacters(CounterTokensBase):
+    def count_tokens_request(self, request: DTORequestLLM) -> int:
+        return len(request.prompt) + len(request.prompt_system or "")
 
 
 @pytest.fixture
-def generate_text(repository: RecordingRepository) -> GenerateText:
-    settings = LLMSettings(
+def repository() -> RepositoryLLMRecording:
+    return RepositoryLLMRecording()
+
+
+@pytest.fixture
+def generate_text(repository: RepositoryLLMRecording) -> ApplicationTextGenerate:
+    settings = SettingsLLM(
         model="example",
-        max_input_tokens=5,
-        max_output_tokens=32,
+        limit_tokens_input=5,
+        limit_tokens_output=32,
         temperature=0.1,
         top_p=None,
     )
-    service = LLMService(
+    service = DomainLLM(
         repository,
-        CharacterCounter(),
-        max_input_tokens=settings.max_input_tokens,
-        max_output_tokens=settings.max_output_tokens,
+        CounterCharacters(),
+        limit_tokens_input=settings.limit_tokens_input,
+        limit_tokens_output=settings.limit_tokens_output,
     )
-    return GenerateText(
+    return ApplicationTextGenerate(
         service,
         model=settings.model,
         temperature=settings.temperature,
@@ -51,29 +52,31 @@ def generate_text(repository: RecordingRepository) -> GenerateText:
 
 @pytest.mark.parametrize(("limit", "expected"), [(None, 32), (1, 1), (32, 32)])
 async def test_exact_input_limit_and_output_override(
-    generate_text: GenerateText,
-    repository: RecordingRepository,
+    generate_text: ApplicationTextGenerate,
+    repository: RepositoryLLMRecording,
     limit: int | None,
     expected: int,
 ) -> None:
-    result = await generate_text.run("abc", system_prompt="de", max_output_tokens=limit)
+    result = await generate_text.run(
+        "abc", prompt_system="de", limit_tokens_output=limit
+    )
     assert result.content == "Done"
     assert repository.requests == [
-        LLMRequest("example", "abc", "de", expected, 0.1, None)
+        DTORequestLLM("example", "abc", "de", expected, 0.1, None)
     ]
 
 
 async def test_rejects_excess_tokens_before_generation(
-    generate_text: GenerateText, repository: RecordingRepository
+    generate_text: ApplicationTextGenerate, repository: RepositoryLLMRecording
 ) -> None:
-    with pytest.raises(InputTokenLimitExceeded) as caught:
-        await generate_text.run("abc", system_prompt="def")
-    assert (caught.value.actual_tokens, caught.value.token_limit) == (6, 5)
+    with pytest.raises(ExceptionLimitTokensInput) as caught:
+        await generate_text.run("abc", prompt_system="def")
+    assert (caught.value.count_tokens_actual, caught.value.limit_tokens) == (6, 5)
     assert repository.requests == []
 
 
 @pytest.mark.parametrize(
-    ("prompt", "system_prompt", "limit"),
+    ("prompt", "prompt_system", "limit"),
     [
         ("  ", None, 1),
         ("abc", "\n ", 1),
@@ -83,15 +86,15 @@ async def test_rejects_excess_tokens_before_generation(
     ],
 )
 async def test_invalid_requests_never_reach_repository(
-    generate_text: GenerateText,
-    repository: RecordingRepository,
+    generate_text: ApplicationTextGenerate,
+    repository: RepositoryLLMRecording,
     prompt: str,
-    system_prompt: str | None,
+    prompt_system: str | None,
     limit: int,
 ) -> None:
     with pytest.raises(ValueError):
         await generate_text.run(
-            prompt, system_prompt=system_prompt, max_output_tokens=limit
+            prompt, prompt_system=prompt_system, limit_tokens_output=limit
         )
     assert repository.requests == []
 
@@ -101,16 +104,16 @@ def test_settings_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LLM_MAX_INPUT_TOKENS", "100")
     monkeypatch.setenv("LLM_TEMPERATURE", "null")
     monkeypatch.setenv("LLM_TOP_P", "null")
-    settings = LLMSettings()
+    settings = SettingsLLM()
     assert settings.model == "example"
-    assert settings.max_input_tokens == 100
+    assert settings.limit_tokens_input == 100
     assert settings.temperature is None and settings.top_p is None
 
 
 def test_invalid_settings() -> None:
     with pytest.raises(ValueError):
-        LLMSettings(model=" ")
+        SettingsLLM(model=" ")
     with pytest.raises(ValueError):
-        LLMSettings(model="example", max_input_tokens=0)
+        SettingsLLM(model="example", limit_tokens_input=0)
     with pytest.raises(ValueError):
-        LLMSettings(model="example", max_output_tokens=-1)
+        SettingsLLM(model="example", limit_tokens_output=-1)

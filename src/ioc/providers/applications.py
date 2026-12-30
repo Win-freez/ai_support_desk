@@ -1,14 +1,16 @@
 from dishka import Provider, Scope, provide
 
-from src.applications.llm.generate_text import GenerateText
-from src.domains.llm.service import LLMService
-from src.ioc.settings import LLMSettings
+from src.applications.llm.generate_text import ApplicationTextGenerate
+from src.domains.llm.service import DomainLLM
+from src.ioc.settings import SettingsLLM
 
 
-class ApplicationProvider(Provider):
+class ProviderApplications(Provider):
     @provide(scope=Scope.REQUEST)
-    def generate_text(self, service: LLMService, settings: LLMSettings) -> GenerateText:
-        return GenerateText(
+    def get_application_text_generate(
+        self, service: DomainLLM, settings: SettingsLLM
+    ) -> ApplicationTextGenerate:
+        return ApplicationTextGenerate(
             service,
             model=settings.model,
             temperature=settings.temperature,

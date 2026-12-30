@@ -6,23 +6,23 @@ from threading import Thread
 
 import pytest
 
-from src.applications.llm.generate_text import GenerateText
-from src.ioc.settings import LLMSettings
-from src.main import application
-from src.repositories.llm.base.dto import LLMResponse
-from src.repositories.llm.base.errors import (
-    EmptyLLMResponseError,
-    LLMAccessError,
-    LLMBillingError,
-    LLMInvalidResponseError,
-    LLMProviderError,
-    LLMRateLimitError,
-    LLMRequestError,
+from src.applications.llm.generate_text import ApplicationTextGenerate
+from src.ioc.settings import SettingsLLM
+from src.main import create_application
+from src.repositories.llm.base.dtos import DTOResponseLLM
+from src.repositories.llm.base.exceptions import (
+    ExceptionLLMAccess,
+    ExceptionLLMBilling,
+    ExceptionLLMProvider,
+    ExceptionLLMRateLimit,
+    ExceptionLLMRequest,
+    ExceptionLLMResponseEmpty,
+    ExceptionLLMResponseInvalid,
 )
 from src.repositories.llm.online.settings import (
-    ApiMode,
-    InstructionRole,
-    OpenAIClientSettings,
+    ModeAPI,
+    RoleInstruction,
+    SettingsClientOpenAI,
 )
 
 pytestmark = pytest.mark.usefixtures("offline_tokenizer")
@@ -64,28 +64,30 @@ def endpoint() -> Iterator[Endpoint]:
 
 async def generate(
     api: Endpoint,
-    mode: ApiMode = "chat_completions",
+    mode: ModeAPI = "chat_completions",
     *,
     limit: int = 32,
-    role: InstructionRole = "system",
-) -> LLMResponse:
-    settings = OpenAIClientSettings(
-        base_url=api.url,
-        api_key="test-key",
-        max_retries=0,
-        api_mode=mode,
-        instruction_role=role,
+    role: RoleInstruction = "system",
+) -> DTOResponseLLM:
+    settings = SettingsClientOpenAI(
+        url_base=api.url,
+        key_api="test-key",
+        limit_retries=0,
+        mode_api=mode,
+        role_instruction=role,
     )
-    llm = LLMSettings(
+    llm = SettingsLLM(
         model="example",
-        max_input_tokens=256,
-        max_output_tokens=64,
+        limit_tokens_input=256,
+        limit_tokens_output=64,
         temperature=None,
         top_p=None,
     )
-    async with application(llm, settings) as container, container() as request:
-        scenario = await request.get(GenerateText)
-        return await scenario.run("Hi", system_prompt="Short", max_output_tokens=limit)
+    async with create_application(llm, settings) as container, container() as request:
+        scenario = await request.get(ApplicationTextGenerate)
+        return await scenario.run(
+            "Hi", prompt_system="Short", limit_tokens_output=limit
+        )
 
 
 def chat_reply() -> dict[str, object]:
@@ -106,10 +108,10 @@ def chat_reply() -> dict[str, object]:
 
 
 @pytest.mark.parametrize("role", ["system", "developer"])
-async def test_chat_completion(endpoint: Endpoint, role: InstructionRole) -> None:
+async def test_chat_completion(endpoint: Endpoint, role: RoleInstruction) -> None:
     endpoint.reply = chat_reply()
     result = await generate(endpoint, role=role)
-    assert result == LLMResponse("Hello", "example-v2", "stop", 10, 2, 12)
+    assert result == DTOResponseLLM("Hello", "example-v2", "stop", 10, 2, 12)
     assert endpoint.requests == [
         (
             "/v1/chat/completions",
@@ -162,7 +164,7 @@ async def test_responses(endpoint: Endpoint, reason: str | None, finish: str) ->
         },
     }
     result = await generate(endpoint, "responses")
-    assert result == LLMResponse("Hello", "example-v2", finish, 10, 2, 12)
+    assert result == DTOResponseLLM("Hello", "example-v2", finish, 10, 2, 12)
     assert endpoint.requests == [
         (
             "/v1/responses",
@@ -178,41 +180,41 @@ async def test_responses(endpoint: Endpoint, reason: str | None, finish: str) ->
 
 
 async def test_responses_rejects_small_limit_before_http(endpoint: Endpoint) -> None:
-    with pytest.raises(LLMRequestError):
+    with pytest.raises(ExceptionLLMRequest):
         await generate(endpoint, "responses", limit=15)
     assert endpoint.requests == []
 
 
 @pytest.mark.parametrize(
-    ("status", "code", "error_type"),
+    ("status", "code", "type_error"),
     [
-        (400, "bad_request", LLMRequestError),
-        (401, "bad_key", LLMAccessError),
-        (403, "denied", LLMAccessError),
-        (402, "payment_required", LLMBillingError),
-        (429, "insufficient_quota", LLMBillingError),
-        (429, "rate_limit", LLMRateLimitError),
-        (503, "unavailable", LLMProviderError),
+        (400, "bad_request", ExceptionLLMRequest),
+        (401, "bad_key", ExceptionLLMAccess),
+        (403, "denied", ExceptionLLMAccess),
+        (402, "payment_required", ExceptionLLMBilling),
+        (429, "insufficient_quota", ExceptionLLMBilling),
+        (429, "rate_limit", ExceptionLLMRateLimit),
+        (503, "unavailable", ExceptionLLMProvider),
     ],
 )
 async def test_provider_error_diagnostics(
-    endpoint: Endpoint, status: int, code: str, error_type: type[LLMProviderError]
+    endpoint: Endpoint, status: int, code: str, type_error: type[ExceptionLLMProvider]
 ) -> None:
     endpoint.status = status
     endpoint.reply = {"error": {"code": code, "type": "api_error", "message": "failed"}}
-    with pytest.raises(error_type) as caught:
+    with pytest.raises(type_error) as caught:
         await generate(endpoint)
     error = caught.value
-    assert type(error) is error_type
-    assert (error.status_code, error.provider_code) == (status, code)
-    assert (error.request_id, error.retry_after) == ("req-42", "12")
+    assert type(error) is type_error
+    assert (error.status_code, error.code_provider) == (status, code)
+    assert (error.id_request, error.retry_after) == ("req-42", "12")
 
 
 async def test_empty_choices(endpoint: Endpoint) -> None:
     endpoint.reply = {**chat_reply(), "choices": []}
-    with pytest.raises(EmptyLLMResponseError) as caught:
+    with pytest.raises(ExceptionLLMResponseEmpty) as caught:
         await generate(endpoint)
-    assert caught.value.request_id == "req-42"
+    assert caught.value.id_request == "req-42"
 
 
 async def test_invalid_usage(endpoint: Endpoint) -> None:
@@ -220,7 +222,7 @@ async def test_invalid_usage(endpoint: Endpoint) -> None:
         **chat_reply(),
         "usage": {"prompt_tokens": -1, "completion_tokens": 2, "total_tokens": 1},
     }
-    with pytest.raises(LLMInvalidResponseError):
+    with pytest.raises(ExceptionLLMResponseInvalid):
         await generate(endpoint)
 
 
@@ -228,12 +230,14 @@ async def test_sampling_and_default_limit_without_instructions(
     endpoint: Endpoint,
 ) -> None:
     endpoint.reply = chat_reply()
-    llm = LLMSettings(model="example", max_output_tokens=48, temperature=0.1, top_p=0.8)
-    settings = OpenAIClientSettings(
-        base_url=endpoint.url, api_key="test-key", max_retries=0
+    llm = SettingsLLM(
+        model="example", limit_tokens_output=48, temperature=0.1, top_p=0.8
     )
-    async with application(llm, settings) as container, container() as request:
-        scenario = await request.get(GenerateText)
+    settings = SettingsClientOpenAI(
+        url_base=endpoint.url, key_api="test-key", limit_retries=0
+    )
+    async with create_application(llm, settings) as container, container() as request:
+        scenario = await request.get(ApplicationTextGenerate)
         await scenario.run("Hi")
     assert endpoint.requests == [
         (
@@ -260,11 +264,11 @@ async def test_responses_failure_with_http_success(endpoint: Endpoint) -> None:
         "usage": None,
         "error": {"code": "server_error", "message": "failed"},
     }
-    with pytest.raises(LLMProviderError) as caught:
+    with pytest.raises(ExceptionLLMProvider) as caught:
         await generate(endpoint, "responses")
-    assert caught.value.provider_code == "server_error"
+    assert caught.value.code_provider == "server_error"
     assert caught.value.status_code == 200
-    assert caught.value.request_id == "req-42"
+    assert caught.value.id_request == "req-42"
 
 
 async def test_quota_in_error_type(endpoint: Endpoint) -> None:
@@ -272,16 +276,71 @@ async def test_quota_in_error_type(endpoint: Endpoint) -> None:
     endpoint.reply = {
         "error": {"type": "insufficient_quota", "code": None, "message": "quota"}
     }
-    with pytest.raises(LLMBillingError):
+    with pytest.raises(ExceptionLLMBilling):
         await generate(endpoint)
 
 
 def test_invalid_client_settings() -> None:
     with pytest.raises(ValueError):
-        OpenAIClientSettings(base_url=" ", api_key="test-key")
+        SettingsClientOpenAI(url_base=" ", key_api="test-key")
     with pytest.raises(ValueError):
-        OpenAIClientSettings(base_url="http://localhost", api_key=" ")
+        SettingsClientOpenAI(url_base="http://localhost", key_api=" ")
     with pytest.raises(ValueError):
-        OpenAIClientSettings(
-            base_url="http://localhost", api_key="test-key", max_concurrent_requests=0
+        SettingsClientOpenAI(
+            url_base="http://localhost", key_api="test-key", limit_requests_concurrent=0
         )
+
+
+@pytest.mark.parametrize("mode", ["chat_completions", "responses"])
+async def test_history_keeps_roles_and_instructions_separate(
+    endpoint: Endpoint, mode: ModeAPI
+) -> None:
+    from src.repositories.llm.base.dtos import DTOMessageLLM
+
+    endpoint.reply = (
+        chat_reply()
+        if mode == "chat_completions"
+        else {
+            "id": "r1",
+            "object": "response",
+            "model": "example",
+            "status": "completed",
+            "error": None,
+            "usage": None,
+            "output": [
+                {
+                    "id": "m1",
+                    "type": "message",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [
+                        {"type": "output_text", "text": "Hello", "annotations": []}
+                    ],
+                }
+            ],
+        }
+    )
+    settings = SettingsClientOpenAI(
+        url_base=endpoint.url, key_api="test-key", mode_api=mode
+    )
+    async with (
+        create_application(SettingsLLM(model="example"), settings) as container,
+        container() as scope,
+    ):
+        scenario = await scope.get(ApplicationTextGenerate)
+        history = (
+            DTOMessageLLM("user", "Question"),
+            DTOMessageLLM("assistant", "Answer"),
+        )
+        await scenario.run("More", history=history, prompt_system="Help")
+    body = endpoint.requests[0][1]
+    expected = [
+        {"role": "user", "content": "Question"},
+        {"role": "assistant", "content": "Answer"},
+        {"role": "user", "content": "More"},
+    ]
+    if mode == "responses":
+        assert body["instructions"] == "Help"
+        assert body["input"] == expected
+    else:
+        assert body["messages"] == [{"role": "system", "content": "Help"}, *expected]
