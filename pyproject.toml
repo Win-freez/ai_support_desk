@@ -5,10 +5,15 @@ description = "AI Support Desk with asynchronous LLM text generation"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "alembic>=1.14,<2",
+    "asyncpg>=0.31,<0.32",
     "dishka>=1.6,<2",
+    "fastapi>=0.115",
     "openai>=3.66.0",
     "pydantic-settings>=2.16.4",
+    "sqlalchemy[asyncio]>=2,<3",
     "tiktoken>=0.14.0",
+    "uvicorn>=0.34",
 ]
 
 [dependency-groups]
