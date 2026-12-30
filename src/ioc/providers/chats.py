@@ -39,6 +39,7 @@ from src.repositories.messages_chat.postgres.repository import (
     RepositoryMessagesChatPostgres,
 )
 from src.utils.postgres.database import create_engine_db
+from src.utils.postgres.notifications import NotificationsPostgres
 from src.utils.postgres.settings import SettingsPostgres
 
 
@@ -55,9 +56,18 @@ class ProviderChats(Provider):
 
     @provide
     def get_worker_chats(
-        self, container: AsyncContainer, settings: SettingsChats
+        self,
+        container: AsyncContainer,
+        settings: SettingsChats,
+        jobs: RepositoryJobsChatBase,
+        engine: AsyncEngine,
     ) -> WorkerChats:
-        return WorkerChats(container, count_workers=settings.workers)
+        return WorkerChats(
+            container,
+            settings.workers,
+            jobs,
+            NotificationsPostgres(engine, OutboxChatPostgres.CHANNEL),
+        )
 
     @provide
     def get_settings_postgres(self) -> SettingsPostgres:

@@ -252,3 +252,30 @@ async def test_reply_and_summary_job_commit_together() -> None:
             assert reply.id == job.id and reply.status is StatusJobChat.COMPLETED
             assert summary.type_job is TypeJobChat.SUMMARIZE_CHAT and summary.is_urgent
             assert summary.version_chat == 2 and summary.status is StatusJobChat.PENDING
+
+
+async def test_idle_worker_wakes_on_commit_and_observes_debounce() -> None:
+    from src.ioc.container import create_container_configured
+    from src.worker import create_worker
+
+    settings = SettingsChats(debounce_seconds=0.15, workers=1)
+    async with (
+        create_worker(create_container_configured(settings)),
+        create_application_chats(settings) as app,
+        app() as scope,
+    ):
+        chat = await (await scope.get(ApplicationChatCreate)).run("alice")
+        send = await scope.get(ApplicationMessageSend)
+        get = await scope.get(ApplicationChatGet)
+        # Дождаться перехода воркера в ожидание. Резервный опрос сработал бы через 5 секунд.
+        await asyncio.sleep(0.2)
+        await send.run(DTOMessageIncoming("alice", chat.id, "question"))
+        async with asyncio.timeout(3):
+            while (await get.run(("alice", chat.id))).status != "ready":
+                await asyncio.sleep(0.05)
+        async with get_session_db(await app.get(AsyncEngine)) as session:
+            job = (await session.scalars(select(JobChat))).one()
+            assert job.status is StatusJobChat.COMPLETED
+            assert (
+                job.datetime_started and job.datetime_started >= job.datetime_scheduled
+            )
