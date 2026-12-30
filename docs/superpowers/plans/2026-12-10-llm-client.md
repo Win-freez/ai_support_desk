@@ -1,5 +1,7 @@
 # LLM Client Implementation Plan
 
+> Архивный документ о первой версии LLM-клиента. Текущая структура и пример вызова описаны в [README](../../../README.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Создать асинхронный OpenAI-compatible LLM-клиент с предварительным ограничением входных токенов, лимитом ответа и производственными настройками HTTP.
