@@ -344,3 +344,84 @@ async def test_history_keeps_roles_and_instructions_separate(
         assert body["input"] == expected
     else:
         assert body["messages"] == [{"role": "system", "content": "Help"}, *expected]
+
+
+@pytest.mark.usefixtures("database")
+async def test_chat_replays_only_its_own_memory_after_restart(
+    endpoint: Endpoint,
+) -> None:
+    from src.applications.chats import (
+        ApplicationChatCreate,
+        ApplicationChatProcess,
+        ApplicationMessageSend,
+        DTOMessageIncoming,
+    )
+    from src.ioc.settings import SettingsChats
+    from src.main import create_application_chats
+    from src.repositories.memory_chat.base.repository import RepositoryMemoryChatBase
+
+    settings = SettingsChats(is_demo=False, debounce_seconds=0)
+    llm = SettingsLLM(model="example", limit_tokens_input=4000)
+    client = SettingsClientOpenAI(
+        url_base=endpoint.url, key_api="test-key", limit_retries=0
+    )
+    endpoint.reply = chat_reply()
+    async with (
+        create_application_chats(settings, llm, client) as container,
+        container() as scope,
+    ):
+        create = await scope.get(ApplicationChatCreate)
+        send = await scope.get(ApplicationMessageSend)
+        process = await scope.get(ApplicationChatProcess)
+        chat = await create.run("alice")
+        other = await create.run("alice")
+        for text in ("browser: Safari " + "x" * 1050, "followup " + "y" * 1050):
+            await send.run(DTOMessageIncoming("alice", chat.id, text))
+            assert await process.run()
+        endpoint.reply = {
+            **chat_reply(),
+            "choices": [
+                {
+                    "index": 0,
+                    "finish_reason": "stop",
+                    "message": {
+                        "role": "assistant",
+                        "content": json.dumps(
+                            {
+                                "summary": "Browser issue",
+                                "facts": [
+                                    {
+                                        "key": "browser",
+                                        "value": "Safari",
+                                        "seq_source": 1,
+                                    }
+                                ],
+                            }
+                        ),
+                    },
+                }
+            ],
+        }
+        assert await process.run()
+        memory = await scope.get(RepositoryMemoryChatBase)
+        saved = await memory.get_memory("alice", chat.id)
+        assert saved.seq_summarized == 2 and saved.facts[0].value == "Safari"
+    endpoint.reply = chat_reply()
+    async with (
+        create_application_chats(settings, llm, client) as container,
+        container() as scope,
+    ):
+        send = await scope.get(ApplicationMessageSend)
+        process = await scope.get(ApplicationChatProcess)
+        for current in (chat, other):
+            await send.run(DTOMessageIncoming("alice", current.id, "next"))
+            assert await process.run()
+        old_messages = endpoint.requests[-2][1]["messages"]
+        assert isinstance(old_messages, list)
+        assert (
+            "Safari" in old_messages[1]["content"] and old_messages[1]["role"] == "user"
+        )
+        assert "x" * 500 not in json.dumps(old_messages)
+        assert "followup" in old_messages[2]["content"]
+        assert old_messages[-1] == {"role": "user", "content": "next"}
+        assert "Safari" not in json.dumps(endpoint.requests[-1])

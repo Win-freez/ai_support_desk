@@ -92,3 +92,20 @@ def test_context_thresholds() -> None:
             [], "x" * size, DTOMemory(), lambda text, history: len(text)
         )
         assert result.is_compact is compact and result.is_urgent is urgent
+
+
+def test_settings_keep_deployment_environment_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.ioc.settings import SettingsChats, SettingsLLM
+
+    monkeypatch.setenv("DESK_MAX_WAIT_SECONDS", "8")
+    monkeypatch.setenv("DESK_CONTEXT_WINDOW", "8192")
+    monkeypatch.setenv("DESK_SAFETY_MARGIN", "250")
+    monkeypatch.setenv("LLM_MODEL", "example")
+    monkeypatch.setenv("LLM_MAX_OUTPUT_TOKENS", "300")
+    settings = SettingsChats()
+    assert settings.timeout_batch_seconds == 8
+    assert settings.window_context == 8192
+    assert settings.margin_safety == 250
+    assert SettingsLLM().limit_tokens_output == 300
