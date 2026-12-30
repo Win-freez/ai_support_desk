@@ -59,18 +59,10 @@ class WorkerChats:
         await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks.clear()
 
-    async def wait_shutdown(self, shutdown: asyncio.Event) -> None:
-        """Завершить процесс при неожиданной остановке задачи, чтобы его перезапустил Compose."""
-        stop = asyncio.create_task(shutdown.wait())
-        try:
-            await asyncio.wait(
-                [*self._tasks, stop], return_when=asyncio.FIRST_COMPLETED
-            )
-            if not shutdown.is_set():
-                raise RuntimeError("Chat worker stopped unexpectedly")
-        finally:
-            stop.cancel()
-            await asyncio.gather(stop, return_exceptions=True)
+    async def wait_shutdown(self) -> None:
+        """При штатной остановке отменяется вызывающая задача. Выход дочерней — сбой."""
+        await asyncio.wait(self._tasks, return_when=asyncio.FIRST_COMPLETED)
+        raise RuntimeError("Chat worker stopped unexpectedly")
 
     async def _run(self) -> None:
         """Одна область REQUEST на попытку. В простое ждём NOTIFY или ближайшего срока."""

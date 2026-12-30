@@ -113,7 +113,7 @@ async def test_worker_exits_when_consumer_stops(
     monkeypatch.setattr(ApplicationChatProcess, "run", exit_worker)
     async with create_worker(create_container_configured(SettingsChats())) as worker:
         with pytest.raises(RuntimeError, match="stopped unexpectedly"):
-            await asyncio.wait_for(worker.wait_shutdown(asyncio.Event()), timeout=3)
+            await asyncio.wait_for(worker.wait_shutdown(), timeout=3)
 
 
 @pytest.mark.usefixtures("database")
