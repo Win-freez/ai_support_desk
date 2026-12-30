@@ -1,4 +1,3 @@
-import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -14,7 +13,11 @@ from src.domains.chats.exceptions import (
     ExceptionChatNotFound,
     ExceptionRequestTooLarge,
 )
-from src.ioc.container import create_container, create_container_chats
+from src.ioc.container import (
+    create_container,
+    create_container_chats,
+    create_container_configured,
+)
 from src.ioc.settings import SettingsChats, SettingsLLM
 from src.repositories.llm.online.settings import SettingsClientOpenAI
 from src.utils.fastapi.handlers import (
@@ -53,19 +56,7 @@ async def create_application_chats(
 def create_app() -> FastAPI:
     settings = SettingsChats()
     keys = settings.get_keys_api()
-    client = None
-    llm = None
-    if not settings.is_demo:
-        llm = SettingsLLM()
-        mode = os.getenv("OPENAI_API_MODE", "chat_completions")
-        if mode not in ("chat_completions", "responses"):
-            raise ValueError("Invalid OPENAI_API_MODE")
-        client = SettingsClientOpenAI(
-            url_base=os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1"),
-            key_api=os.environ["OPENAI_API_KEY"],
-            mode_api="responses" if mode == "responses" else "chat_completions",
-        )
-    container = create_container_chats(settings, llm, client)
+    container = create_container_configured(settings)
 
     app = FastAPI(title="AI Support Desk", lifespan=lifespan)
     app.state.keys = keys

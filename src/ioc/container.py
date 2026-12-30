@@ -1,3 +1,5 @@
+import os
+
 from dishka import AsyncContainer, make_async_container
 
 from src.ioc.providers.applications import ProviderApplications
@@ -50,3 +52,20 @@ def create_container_chats(
             SettingsClientOpenAI: client,
         },
     )
+
+
+def create_container_configured(settings: SettingsChats) -> AsyncContainer:
+    """Согласованные настройки LLM для отдельных процессов API и воркера."""
+    client = None
+    llm = None
+    if not settings.is_demo:
+        llm = SettingsLLM()
+        mode = os.getenv("OPENAI_API_MODE", "chat_completions")
+        if mode not in ("chat_completions", "responses"):
+            raise ValueError("Invalid OPENAI_API_MODE")
+        client = SettingsClientOpenAI(
+            url_base=os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1"),
+            key_api=os.environ["OPENAI_API_KEY"],
+            mode_api="responses" if mode == "responses" else "chat_completions",
+        )
+    return create_container_chats(settings, llm, client)

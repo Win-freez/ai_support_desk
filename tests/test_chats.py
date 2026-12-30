@@ -121,15 +121,15 @@ async def test_migration_round_trip(database: SettingsPostgres) -> None:
 
 
 @pytest.mark.usefixtures("database")
-def test_http_api(monkeypatch: pytest.MonkeyPatch) -> None:
-    from time import monotonic, sleep
-
+async def test_http_api(monkeypatch: pytest.MonkeyPatch) -> None:
     from fastapi.testclient import TestClient
 
-    from src.main import create_app
+    from src.applications.chats import ApplicationChatProcess
+    from src.ioc.settings import SettingsChats
+    from src.main import create_app, create_application_chats
 
     monkeypatch.setenv("DESK_DEMO", "true")
-    monkeypatch.setenv("DESK_DEBOUNCE_SECONDS", "0.1")
+    monkeypatch.setenv("DESK_DEBOUNCE_SECONDS", "0")
     monkeypatch.setenv("DESK_API_KEYS", '{"alice":"alice-test","bob":"bob-test"}')
     with TestClient(create_app()) as client:
         assert client.get("/healthcheck").status_code == 200
@@ -163,9 +163,12 @@ def test_http_api(monkeypatch: pytest.MonkeyPatch) -> None:
         assert conflict.json() == {
             "detail": "Message ID already used for different content"
         }
-        deadline = monotonic() + 5
-        while client.get(path).json()["status"] == "pending" and monotonic() < deadline:
-            sleep(0.05)
+        # В API нет встроенных воркеров. Второй контейнер исполняет задание.
+        await asyncio.sleep(0.35)
+        assert client.get(path).json()["status"] == "pending"
+        async with create_application_chats(SettingsChats()) as app, app() as scope:
+            assert await (await scope.get(ApplicationChatProcess)).run()
+        assert client.get(path).json()["status"] == "ready"
         history = client.get(path + "/messages").json()
         assert [m["role"] for m in history] == ["user", "assistant"]
         client.headers["Authorization"] = "Bearer bob-test"

@@ -3,7 +3,6 @@ from unittest.mock import Mock, create_autospec
 from uuid import uuid4
 
 import pytest
-from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from src.applications.chats import (
@@ -11,10 +10,13 @@ from src.applications.chats import (
     ApplicationChatSummarize,
     ApplicationReplyGenerate,
 )
+from src.ioc.container import create_container_configured
+from src.ioc.settings import SettingsChats
 from src.main import create_app
 from src.repositories.chats.base.dtos import DTOChat, DTOJob
 from src.repositories.chats.base.enums import TypeJobChat
 from src.repositories.chats.base.repository import RepositoryJobsChatBase
+from src.worker import create_worker
 
 
 @pytest.mark.parametrize("is_summary", [False, True])
@@ -61,7 +63,7 @@ async def test_cancellation_survives_job_release(
 
 @pytest.mark.usefixtures("database")
 @pytest.mark.parametrize("is_cleanup_failed", [False, True])
-async def test_lifespan_stops_workers_before_disposing_shared_engine(
+async def test_worker_stops_tasks_before_disposing_shared_engine(
     monkeypatch: pytest.MonkeyPatch,
     is_cleanup_failed: bool,
 ) -> None:
@@ -88,29 +90,30 @@ async def test_lifespan_stops_workers_before_disposing_shared_engine(
                 raise ConnectionError("Connection lost while closing the session")
 
     monkeypatch.setattr(ApplicationChatProcess, "run", run_process)
-    app = create_app()
-    async with asyncio.timeout(3), app.router.lifespan_context(app):
-        engine = await app.state.dishka_container.get(AsyncEngine)
+    container = create_container_configured(SettingsChats())
+    async with asyncio.timeout(3), create_worker(container) as worker:
+        engine = await container.get(AsyncEngine)
         pool = engine.pool
         await asyncio.wait_for(started.wait(), timeout=2)
         assert len(set(processes)) == 3
-        assert app.state.worker.is_running
+        assert worker.is_running
     assert len(processes) == 3
-    assert not app.state.worker.is_running
+    assert not worker.is_running
     assert stopped == [pool, pool]
     assert engine.pool is not pool
 
 
 @pytest.mark.usefixtures("database")
-def test_healthcheck_reports_stopped_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_worker_exits_when_consumer_stops(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     async def exit_worker(self: ApplicationChatProcess) -> bool:
         raise asyncio.CancelledError
 
     monkeypatch.setattr(ApplicationChatProcess, "run", exit_worker)
-    with TestClient(create_app()) as client:
-        response = client.get("/healthcheck")
-        assert response.status_code == 503
-        assert response.json() == {"detail": "Worker unavailable"}
+    async with create_worker(create_container_configured(SettingsChats())) as worker:
+        with pytest.raises(RuntimeError, match="stopped unexpectedly"):
+            await asyncio.wait_for(worker.wait_shutdown(asyncio.Event()), timeout=3)
 
 
 @pytest.mark.usefixtures("database")

@@ -1,23 +1,35 @@
-from fastapi import APIRouter, HTTPException, Request
+import asyncio
 
-router = APIRouter()
+from dishka.integrations.fastapi import DishkaRoute, FromDishka
+from fastapi import APIRouter, HTTPException, Request
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+router = APIRouter(route_class=DishkaRoute)
 
 
 @router.get(
     "/healthcheck",
-    summary="Проверить работу фоновых обработчиков",
-    response_description="Обработчики запущены. Ответ содержит `status=ok` и текущий `mode`.",
+    summary="Проверить доступность API и PostgreSQL",
+    response_description="API может обратиться к базе. Ответ содержит status=ok и режим demo или live.",
     responses={
-        503: {"description": "Хотя бы один фоновый обработчик завершил работу."}
+        503: {
+            "description": "Сервису не удалось выполнить проверочный запрос к PostgreSQL."
+        }
     },
 )
-async def healthcheck(request: Request) -> dict[str, str]:
-    """Проверяет, что задачи обработки чатов продолжают работать. Авторизация не требуется.
+async def healthcheck(
+    request: Request, engine: FromDishka[AsyncEngine]
+) -> dict[str, str]:
+    """Проверяет доступность базы данных без авторизации.
 
-    Поле `mode` принимает значение `demo` для локальной имитации ответов
-    или `live` для подключённой модели. Проверка не обращается к PostgreSQL
-    или провайдеру модели и не подтверждает их доступность.
+    Воркер запускается отдельно. Во время его остановки API продолжает принимать
+    сообщения, а ответы остаются в очереди. Проверка не обращается к модели.
     """
-    if not request.app.state.worker.is_running:
-        raise HTTPException(503, "Worker unavailable")
+    try:
+        async with asyncio.timeout(3), engine.connect() as connection:
+            await connection.execute(select(1))
+    except (TimeoutError, OSError, SQLAlchemyError):
+        raise HTTPException(503, "Database unavailable") from None
     return {"status": "ok", "mode": "demo" if request.app.state.is_demo else "live"}
