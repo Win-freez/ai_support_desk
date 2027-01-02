@@ -33,6 +33,3 @@ class RepositoryJobsChatBase(ABC):
         has_more: bool = False,
         is_cancelled: bool = False,
     ) -> None: ...
-
-    @abstractmethod
-    async def get_delay(self) -> float: ...

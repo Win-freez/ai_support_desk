@@ -9,7 +9,6 @@ from src.repositories.chats.base.dtos import DTOJob
 from src.repositories.chats.base.enums import StatusJobChat, TypeJobChat
 from src.repositories.chats.base.repository import RepositoryJobsChatBase
 from src.repositories.chats.postgres.models import Chat, JobChat
-from src.repositories.chats.postgres.outbox import OutboxChatPostgres
 from src.repositories.chats.postgres.repository import RepositoryChatsPostgres
 from src.utils.postgres.database import get_session_db
 
@@ -19,7 +18,6 @@ class RepositoryJobsChatPostgres(RepositoryJobsChatBase):
 
     TIMEOUT_LEASE = timedelta(minutes=5)
     LIMIT_FAILURES = 3
-    INTERVAL_RESCAN = 5.0
 
     def __init__(self, engine: AsyncEngine) -> None:
         self._engine = engine
@@ -52,20 +50,6 @@ class RepositoryJobsChatPostgres(RepositoryJobsChatBase):
             (JobChat.status == StatusJobChat.PROCESSING, JobChat.datetime_lease_until),
             else_=JobChat.datetime_scheduled,
         )
-
-    async def get_delay(self) -> float:
-        """Срок ближайшего запуска или восстановления. Резервный опрос страхует потерю NOTIFY."""
-        query = (
-            select(func.min(self._get_due()), func.now())
-            .select_from(JobChat)
-            .join(Chat, Chat.id == JobChat.id_chat)
-            .where(self._get_eligible())
-        )
-        async with get_session_db(self._engine) as session:
-            due, now = (await session.execute(query)).one()
-        if due is None:
-            return self.INTERVAL_RESCAN
-        return min(self.INTERVAL_RESCAN, max(0.05, (due - now).total_seconds()))
 
     async def claim_job(self) -> DTOJob | None:
         """Заблокировать свободный чат, затем на свежем снимке выбрать его операцию.
@@ -198,4 +182,3 @@ class RepositoryJobsChatPostgres(RepositoryJobsChatBase):
             else:
                 current.datetime_scheduled = now
             self._finish(current, status, now)
-            await OutboxChatPostgres.notify_workers(session)

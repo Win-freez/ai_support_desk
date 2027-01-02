@@ -70,6 +70,7 @@ services:
     environment:
       <<: *service-env
       DESK_WORKERS: ${DESK_WORKERS:-2}
+      DESK_POLL_INTERVAL_SECONDS: ${DESK_POLL_INTERVAL_SECONDS:-0.5}
     depends_on:
       migrate:
         condition: service_completed_successfully

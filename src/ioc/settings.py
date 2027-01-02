@@ -42,6 +42,12 @@ class SettingsChats(BaseSettings):
     )
     margin_safety: int = Field(validation_alias="DESK_SAFETY_MARGIN", default=512, ge=0)
     workers: int = Field(default=2, ge=1, le=32)
+    interval_poll_seconds: float = Field(
+        validation_alias="DESK_POLL_INTERVAL_SECONDS",
+        default=0.5,
+        gt=0,
+        allow_inf_nan=False,
+    )
 
     def get_keys_api(self) -> dict[str, str]:
         value = os.getenv("DESK_API_KEYS")

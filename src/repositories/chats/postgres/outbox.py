@@ -11,15 +11,9 @@ from src.repositories.chats.postgres.models import JobChat
 class OutboxChatPostgres:
     """Очередь jobs_chat одновременно служит транзакционным outbox.
 
-    Вызывающая операция уже заблокировала строку чата. Все изменения, включая
-    сигнал PostgreSQL, фиксируются вместе с репликой. Воркер читает саму таблицу.
+    Вызывающая операция уже заблокировала строку чата. Изменения задания
+    фиксируются вместе с репликой. Воркер читает таблицу напрямую.
     """
-
-    CHANNEL = "desk_jobs_chat"
-
-    @classmethod
-    async def notify_workers(cls, session: AsyncSession) -> None:
-        await session.execute(select(func.pg_notify(cls.CHANNEL, "")))
 
     @classmethod
     async def schedule_reply(
@@ -72,9 +66,8 @@ class OutboxChatPostgres:
             )
         return True
 
-    @classmethod
+    @staticmethod
     async def _schedule(
-        cls,
         session: AsyncSession,
         id_chat: UUID,
         version: int,
@@ -112,4 +105,3 @@ class OutboxChatPostgres:
             # Новый ответ не обходит задержку повтора после ошибки суммаризации.
             job.version_chat = version
             job.is_summary_prioritized |= is_summary_prioritized
-        await cls.notify_workers(session)

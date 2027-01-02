@@ -3,6 +3,7 @@ from unittest.mock import Mock, create_autospec
 from uuid import uuid4
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from src.applications.chats import (
@@ -17,6 +18,43 @@ from src.repositories.chats.base.dtos import DTOChat, DTOJob
 from src.repositories.chats.base.enums import TypeJobChat
 from src.repositories.chats.base.repository import RepositoryJobsChatBase
 from src.worker import create_worker
+
+
+def test_worker_poll_interval(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert SettingsChats().interval_poll_seconds == 0.5
+    monkeypatch.setenv("DESK_POLL_INTERVAL_SECONDS", "0.125")
+    assert SettingsChats().interval_poll_seconds == 0.125
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "inf", "nan"])
+def test_worker_rejects_invalid_poll_interval(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("DESK_POLL_INTERVAL_SECONDS", value)
+    with pytest.raises(ValidationError, match="DESK_POLL_INTERVAL_SECONDS"):
+        SettingsChats()
+
+
+@pytest.mark.usefixtures("database")
+async def test_worker_rechecks_empty_queue_after_poll_interval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Интервал выше стандартного, чтобы тест заметил потерю настройки при сборке воркера.
+    monkeypatch.setenv("DESK_POLL_INTERVAL_SECONDS", "0.75")
+    loop = asyncio.get_running_loop()
+    polls: asyncio.Queue[float] = asyncio.Queue()
+    run = ApplicationChatProcess.run
+
+    async def record_poll(self: ApplicationChatProcess) -> bool:
+        polls.put_nowait(loop.time())
+        return await run(self)
+
+    monkeypatch.setattr(ApplicationChatProcess, "run", record_poll)
+    container = create_container_configured(SettingsChats(workers=1))
+    async with asyncio.timeout(3), create_worker(container):
+        first = await polls.get()
+        second = await polls.get()
+        assert second - first >= 0.75
 
 
 @pytest.mark.parametrize("is_summary", [False, True])

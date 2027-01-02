@@ -17,6 +17,7 @@ from src.applications.chats import (
     ApplicationMessageSend,
     DTOMessageIncoming,
 )
+from src.ioc.container import create_container_configured
 from src.ioc.settings import SettingsChats
 from src.main import create_application_chats
 from src.repositories.chats.base.enums import StatusJobChat, TypeJobChat
@@ -26,6 +27,7 @@ from src.repositories.chats.postgres.outbox import OutboxChatPostgres
 from src.repositories.messages_chat.base.repository import RepositoryMessagesChatBase
 from src.utils.postgres.database import create_engine_db, get_session_db
 from src.utils.postgres.settings import SettingsPostgres
+from src.worker import create_worker
 
 pytestmark = pytest.mark.usefixtures("database")
 
@@ -73,7 +75,7 @@ async def test_outbox_failure_rolls_back_message_and_version(
 
     async with create_application_chats(SettingsChats()) as app, app() as scope:
         chat = await (await scope.get(ApplicationChatCreate)).run("alice")
-        monkeypatch.setattr(OutboxChatPostgres, "notify_workers", fail_write)
+        monkeypatch.setattr(OutboxChatPostgres, "schedule_reply", fail_write)
         with pytest.raises(RuntimeError, match="outbox failure"):
             await (await scope.get(ApplicationMessageSend)).run(
                 DTOMessageIncoming("alice", chat.id, "question")
@@ -162,9 +164,9 @@ async def test_priority_during_debounce_and_after_expired_summary(
         if is_summary_prioritized:
             assert job and job.id == summary.id and job.id_lease != summary.id_lease
             await jobs.release_job(job)
+            assert await jobs.claim_job() is None
         else:
             assert job is None
-        assert await jobs.get_delay() > 0
         async with (await app.get(AsyncEngine)).begin() as db:
             await db.execute(
                 update(JobChat)
@@ -260,10 +262,10 @@ async def test_reply_and_summary_job_commit_together() -> None:
             assert summary.version_chat == 2 and summary.status is StatusJobChat.PENDING
 
 
-async def test_idle_worker_wakes_on_commit_and_observes_debounce() -> None:
-    from src.ioc.container import create_container_configured
-    from src.worker import create_worker
-
+async def test_idle_worker_polls_and_observes_debounce(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DESK_POLL_INTERVAL_SECONDS", "0.05")
     settings = SettingsChats(debounce_seconds=0.15, workers=1)
     async with (
         create_worker(create_container_configured(settings)),
@@ -273,8 +275,6 @@ async def test_idle_worker_wakes_on_commit_and_observes_debounce() -> None:
         chat = await (await scope.get(ApplicationChatCreate)).run("alice")
         send = await scope.get(ApplicationMessageSend)
         get = await scope.get(ApplicationChatGet)
-        # Дождаться перехода воркера в ожидание. Резервный опрос сработал бы через 5 секунд.
-        await asyncio.sleep(0.2)
         await send.run(DTOMessageIncoming("alice", chat.id, "question"))
         async with asyncio.timeout(3):
             while (await get.run(("alice", chat.id))).status != "ready":
@@ -285,3 +285,31 @@ async def test_idle_worker_wakes_on_commit_and_observes_debounce() -> None:
             assert (
                 job.datetime_started and job.datetime_started >= job.datetime_scheduled
             )
+
+
+async def test_worker_drains_ready_jobs_before_waiting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Пауза длиннее таймаута теста выявит ожидание перед первым или вторым заданием.
+    monkeypatch.setenv("DESK_POLL_INTERVAL_SECONDS", "60")
+    settings = SettingsChats(debounce_seconds=0, workers=1)
+    async with create_application_chats(settings) as app, app() as scope:
+        create = await scope.get(ApplicationChatCreate)
+        send = await scope.get(ApplicationMessageSend)
+        for text in ("first", "second"):
+            chat = await create.run("alice")
+            await send.run(DTOMessageIncoming("alice", chat.id, text))
+
+        engine = await app.get(AsyncEngine)
+        completed = select(func.count()).where(
+            JobChat.status == StatusJobChat.COMPLETED
+        )
+        async with (
+            asyncio.timeout(3),
+            create_worker(create_container_configured(settings)),
+        ):
+            while True:
+                async with get_session_db(engine) as session:
+                    if await session.scalar(completed) == 2:
+                        break
+                await asyncio.sleep(0.05)
