@@ -16,11 +16,12 @@ class ApplicationReplyGenerate(Application[DTOJob, DTOMessage | None]):
         service: DomainChats,
         memory: RepositoryMemoryChatBase,
         generate: ApplicationTextGenerate,
+        builder: BuilderContext,
     ) -> None:
         self._service = service
         self._memory = memory
         self._generate = generate
-        self._builder = BuilderContext(service.policy.budget)
+        self._builder = builder
 
     @staticmethod
     def _build_history_llm(history: HistoryChat) -> tuple[DTOMessageLLM, ...]:
@@ -43,19 +44,9 @@ class ApplicationReplyGenerate(Application[DTOJob, DTOMessage | None]):
             chat.id,
             after=memory.seq_summarized,
             through=chat.seq_answered,
-            limit=self._service.policy.limit_history,
+            limit=self._builder.limit_messages_recent,
             is_recent=True,
         )
-        is_truncated = bool(
-            messages_recent and messages_recent[0].seq > memory.seq_summarized + 1
-        )
-        if is_truncated:
-            # The first exchange may have been cut by the database page boundary.
-            end_first = next(
-                (i for i, m in enumerate(messages_recent) if m.role == "assistant"),
-                len(messages_recent),
-            )
-            messages_recent = messages_recent[end_first + 1 :]
         context = self._builder.build(messages_recent, prompt, memory, self._measure)
         answer = await self._generate.run(
             prompt,
@@ -71,6 +62,5 @@ class ApplicationReplyGenerate(Application[DTOJob, DTOMessage | None]):
             answer.tokens_completion
             if answer.tokens_completion is not None
             else self._generate.count_tokens(answer.content),
-            is_summary=is_truncated or context.is_compact,
-            is_summary_prioritized=is_truncated or context.is_summary_prioritized,
+            summary=context.strategy.get_schedule_summary(),
         )

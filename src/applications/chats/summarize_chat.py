@@ -4,8 +4,9 @@ from dataclasses import replace
 from src.applications.llm.generate_text import ApplicationTextGenerate
 from src.domains.chats.exceptions import ExceptionMemoryInvalid
 from src.domains.chats.memory import MemoryConversation
+from src.domains.chats.policy_context import PolicyContextChat
 from src.domains.chats.service import DomainChats
-from src.repositories.chats.base.dtos import DTOJob
+from src.repositories.chats.base.dtos import DTOChat, DTOJob
 from src.repositories.memory_chat.base.dtos import DTOMemory
 from src.repositories.memory_chat.base.repository import RepositoryMemoryChatBase
 from src.repositories.messages_chat.base.dtos import DTOMessage
@@ -20,22 +21,17 @@ class ApplicationChatSummarize(Application[DTOJob, bool]):
         service: DomainChats,
         memory: RepositoryMemoryChatBase,
         generate: ApplicationTextGenerate,
+        policy_context: PolicyContextChat,
     ) -> None:
         self._service = service
         self._memory = memory
         self._generate = generate
+        self._policy_context = policy_context
 
     async def run(self, job: DTOJob) -> bool:
         chat = job.chat
         old = await self._memory.get_memory(chat.id_user, chat.id)
-        messages = await self._service.messages.get_messages(
-            chat.id_user,
-            chat.id,
-            after=old.seq_summarized,
-            through=chat.seq_answered,
-            limit=self._service.policy.limit_history,
-        )
-        ends = [i + 1 for i, m in enumerate(messages) if m.role == "assistant"]
+        messages, ends = await self._get_messages_archive(chat, old.seq_summarized)
         # Always keep at least the last completed exchange verbatim.
         if len(ends) < 2:
             return False
@@ -54,6 +50,29 @@ class ApplicationChatSummarize(Application[DTOJob, bool]):
             chat.id_user, chat.id, job.id_lease, updated
         )
         return saved and (end < ends[-2] or messages[-1].seq < chat.seq_answered)
+
+    async def _get_messages_archive(
+        self, chat: DTOChat, after: int
+    ) -> tuple[list[DTOMessage], list[int]]:
+        """Дочитывает короткие страницы до двух обменов, сохраняя последний дословно."""
+        messages: list[DTOMessage] = []
+        ends: list[int] = []
+        while after < chat.seq_answered and len(ends) < 2:
+            page = await self._service.messages.get_messages(
+                chat.id_user,
+                chat.id,
+                after=after,
+                through=chat.seq_answered,
+                limit=self._service.policy.limit_history,
+            )
+            if not page:
+                break
+            for message in page:
+                messages.append(message)
+                if self._policy_context.is_reply(message):
+                    ends.append(len(messages))
+            after = page[-1].seq
+        return messages, ends
 
     def _fits(self, prompt: str) -> bool:
         return (
@@ -84,7 +103,7 @@ class ApplicationChatSummarize(Application[DTOJob, bool]):
             current = current.apply_summary(response.content, part)
             if (
                 self._generate.count_tokens(current.render())
-                > self._service.policy.budget // 3
+                > self._policy_context.limit_memory
             ):
                 raise ExceptionMemoryInvalid("Memory is too large")
         return replace(current.snapshot, version=old.snapshot.version + 1)

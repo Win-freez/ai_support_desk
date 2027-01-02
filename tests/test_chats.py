@@ -95,7 +95,7 @@ async def test_lease_and_stale_reply() -> None:
         await send.run(DTOMessageIncoming("alice", chat.id, "correction"))
         assert (
             await messages.add_reply(
-                "alice", chat.id, job.chat.version, job.id_lease, "stale", 1, False
+                "alice", chat.id, job.chat.version, job.id_lease, "stale", 1
             )
             is None
         )
@@ -399,50 +399,44 @@ def test_live_mode_requires_custom_access_keys(monkeypatch: pytest.MonkeyPatch) 
         settings.get_keys_api()
 
 
-@pytest.mark.parametrize("is_summary_prioritized", [False, True])
+@pytest.mark.parametrize(
+    ("threshold_priority", "type_expected"),
+    [("1", TypeJobChat.GENERATE_REPLY), ("0.02", TypeJobChat.SUMMARIZE_CHAT)],
+)
 @pytest.mark.usefixtures("database")
 async def test_compaction_priority_when_new_message_arrives(
-    is_summary_prioritized: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    threshold_priority: str,
+    type_expected: TypeJobChat,
 ) -> None:
     from src.applications.chats import (
         ApplicationChatCreate,
+        ApplicationChatProcess,
+        ApplicationMessageGetList,
         ApplicationMessageSend,
         DTOMessageIncoming,
     )
     from src.ioc.settings import SettingsChats
     from src.main import create_application_chats
-    from src.repositories.messages_chat.base.repository import (
-        RepositoryMessagesChatBase,
-    )
 
+    monkeypatch.setenv("DESK_SUMMARY_THRESHOLD", "0.01")
+    monkeypatch.setenv("DESK_SUMMARY_PRIORITY_THRESHOLD", threshold_priority)
     async with (
         create_application_chats(SettingsChats(debounce_seconds=0)) as app,
         app() as scope,
     ):
         jobs = await scope.get(RepositoryJobsChatBase)
-        messages = await scope.get(RepositoryMessagesChatBase)
         chat = await (await scope.get(ApplicationChatCreate)).run("alice")
         send = await scope.get(ApplicationMessageSend)
         await send.run(DTOMessageIncoming("alice", chat.id, "question"))
-        job = await jobs.claim_job()
-        assert job is not None
-        await messages.add_reply(
-            "alice",
-            chat.id,
-            job.chat.version,
-            job.id_lease,
-            "answer",
-            1,
-            True,
-            is_summary_prioritized=is_summary_prioritized,
+        assert await (await scope.get(ApplicationChatProcess)).run()
+        history = await (await scope.get(ApplicationMessageGetList)).run(
+            ("alice", chat.id)
         )
+        assert [m.role for m in history] == ["user", "assistant"]
         await send.run(DTOMessageIncoming("alice", chat.id, "next"))
         next_job = await jobs.claim_job()
-        assert next_job and next_job.type_job is (
-            TypeJobChat.SUMMARIZE_CHAT
-            if is_summary_prioritized
-            else TypeJobChat.GENERATE_REPLY
-        )
+        assert next_job and next_job.type_job is type_expected
 
 
 @pytest.mark.usefixtures("database")

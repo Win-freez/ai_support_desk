@@ -5,7 +5,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import Table, exists, func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from src.repositories.messages_chat.base.dtos import DTOMessage
+from src.repositories.messages_chat.base.dtos import DTOMessage, DTOSummarySchedule
 from src.repositories.messages_chat.base.repository import RepositoryMessagesChatBase
 from src.repositories.messages_chat.postgres.models import MessageChat
 from src.repositories.messages_chat.postgres.queue import QueueMessagesChat
@@ -129,8 +129,8 @@ class RepositoryMessagesChatPostgres(RepositoryMessagesChatBase):
         id_lease: UUID,
         content: str,
         tokens: int,
-        is_summary: bool,
-        is_summary_prioritized: bool = False,
+        *,
+        summary: DTOSummarySchedule | None = None,
     ) -> DTOMessage | None:
         chat = self._table_chats
         # Единый порядок блокировок для всех команд: сначала чат, затем задание.
@@ -152,11 +152,13 @@ class RepositoryMessagesChatPostgres(RepositoryMessagesChatBase):
                 id_chat,
                 id_lease,
                 version,
-                is_summary,
-                is_summary_prioritized,
             ):
                 return None
             seq = version + 1
+            if summary is not None:
+                await self._queue.schedule_summary(
+                    session_db, id_chat, seq, is_prioritized=summary.is_prioritized
+                )
             await session_db.execute(
                 update(chat)
                 .where(chat.c.id == id_chat)

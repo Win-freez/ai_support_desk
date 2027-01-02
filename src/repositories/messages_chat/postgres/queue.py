@@ -18,6 +18,13 @@ class QueueMessagesChat(Protocol):
         id_chat: UUID,
         id_lease: UUID,
         version: int,
-        is_summary: bool,
-        is_summary_prioritized: bool,
     ) -> bool: ...
+
+    async def schedule_summary(
+        self,
+        session: AsyncSession,
+        id_chat: UUID,
+        version: int,
+        *,
+        is_prioritized: bool,
+    ) -> None: ...

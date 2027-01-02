@@ -1,7 +1,7 @@
 from abc import ABC, abstractmethod
 from uuid import UUID
 
-from src.repositories.messages_chat.base.dtos import DTOMessage
+from src.repositories.messages_chat.base.dtos import DTOMessage, DTOSummarySchedule
 
 
 class RepositoryMessagesChatBase(ABC):
@@ -44,6 +44,6 @@ class RepositoryMessagesChatBase(ABC):
         id_lease: UUID,
         content: str,
         tokens: int,
-        is_summary: bool,
-        is_summary_prioritized: bool = False,
+        *,
+        summary: DTOSummarySchedule | None = None,
     ) -> DTOMessage | None: ...

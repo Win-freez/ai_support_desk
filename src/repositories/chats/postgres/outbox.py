@@ -23,17 +23,14 @@ class OutboxChatPostgres:
             session, id_chat, version, TypeJobChat.GENERATE_REPLY, scheduled
         )
 
-    @classmethod
+    @staticmethod
     async def complete_reply(
-        cls,
         session: AsyncSession,
         id_chat: UUID,
         id_lease: UUID,
         version: int,
-        is_summary: bool,
-        is_summary_prioritized: bool,
     ) -> bool:
-        """Завершить именно свою попытку и при необходимости поставить сводку."""
+        """Завершить только активную попытку для текущей версии чата."""
         query = (
             update(JobChat)
             .where(
@@ -52,19 +49,21 @@ class OutboxChatPostgres:
             )
             .returning(JobChat.id)
         )
-        if await session.scalar(query) is None:
-            return False
-        if is_summary:
-            now = (await session.execute(select(func.now()))).scalar_one()
-            await cls._schedule(
-                session,
-                id_chat,
-                version + 1,
-                TypeJobChat.SUMMARIZE_CHAT,
-                now,
-                is_summary_prioritized,
-            )
-        return True
+        return await session.scalar(query) is not None
+
+    @classmethod
+    async def schedule_summary(
+        cls,
+        session: AsyncSession,
+        id_chat: UUID,
+        version: int,
+        *,
+        is_prioritized: bool,
+    ) -> None:
+        now = (await session.execute(select(func.now()))).scalar_one()
+        await cls._schedule(
+            session, id_chat, version, TypeJobChat.SUMMARIZE_CHAT, now, is_prioritized
+        )
 
     @staticmethod
     async def _schedule(

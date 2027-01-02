@@ -24,7 +24,10 @@ from src.repositories.chats.base.enums import StatusJobChat, TypeJobChat
 from src.repositories.chats.base.repository import RepositoryJobsChatBase
 from src.repositories.chats.postgres.models import JobChat
 from src.repositories.chats.postgres.outbox import OutboxChatPostgres
+from src.repositories.memory_chat.base.repository import RepositoryMemoryChatBase
+from src.repositories.messages_chat.base.dtos import DTOSummarySchedule
 from src.repositories.messages_chat.base.repository import RepositoryMessagesChatBase
+from src.repositories.messages_chat.postgres.models import MessageChat
 from src.utils.postgres.database import create_engine_db, get_session_db
 from src.utils.postgres.settings import SettingsPostgres
 from src.worker import create_worker
@@ -114,14 +117,12 @@ async def test_reclaimed_lease_fences_old_result_and_release() -> None:
         assert second and second.id == first.id and second.id_lease != first.id_lease
         await jobs.release_job(first, is_failed=True)
         assert (
-            await messages.add_reply(
-                "alice", chat.id, 1, first.id_lease, "stale", 1, False
-            )
+            await messages.add_reply("alice", chat.id, 1, first.id_lease, "stale", 1)
             is None
         )
         assert await jobs.claim_job() is None
         assert await messages.add_reply(
-            "alice", chat.id, 1, second.id_lease, "answer", 1, False
+            "alice", chat.id, 1, second.id_lease, "answer", 1
         )
         assert await jobs.claim_job() is None
 
@@ -147,8 +148,7 @@ async def test_priority_during_debounce_and_after_expired_summary(
             reply.id_lease,
             "answer",
             1,
-            True,
-            is_summary_prioritized,
+            summary=DTOSummarySchedule(is_prioritized=is_summary_prioritized),
         )
         summary = await jobs.claim_job()
         assert summary and summary.type_job == TypeJobChat.SUMMARIZE_CHAT
@@ -240,7 +240,13 @@ async def test_reply_and_summary_job_commit_together() -> None:
         assert job is not None
         with pytest.raises(IntegrityError):
             await messages.add_reply(
-                "alice", chat.id, 1, job.id_lease, "invalid", -1, True, True
+                "alice",
+                chat.id,
+                1,
+                job.id_lease,
+                "invalid",
+                -1,
+                summary=DTOSummarySchedule(is_prioritized=True),
             )
         engine = await app.get(AsyncEngine)
         async with get_session_db(engine) as db:
@@ -248,7 +254,13 @@ async def test_reply_and_summary_job_commit_together() -> None:
             assert unchanged.status is StatusJobChat.PROCESSING
             assert unchanged.id_lease == job.id_lease
         assert await messages.add_reply(
-            "alice", chat.id, 1, job.id_lease, "ok", 1, True, True
+            "alice",
+            chat.id,
+            1,
+            job.id_lease,
+            "ok",
+            1,
+            summary=DTOSummarySchedule(is_prioritized=True),
         )
         async with get_session_db(engine) as db:
             reply, summary = list(
@@ -313,3 +325,120 @@ async def test_worker_drains_ready_jobs_before_waiting(
                     if await session.scalar(completed) == 2:
                         break
                 await asyncio.sleep(0.05)
+
+
+@pytest.mark.parametrize("has_operator_replies", [False, True])
+async def test_short_history_page_prioritizes_summary_and_keeps_latest_exchange(
+    monkeypatch: pytest.MonkeyPatch,
+    has_operator_replies: bool,
+) -> None:
+    monkeypatch.setenv("DESK_HISTORY_LIMIT", "2")
+    async with (
+        create_application_chats(SettingsChats(debounce_seconds=0)) as app,
+        app() as scope,
+    ):
+        chat = await (await scope.get(ApplicationChatCreate)).run("alice")
+        send = await scope.get(ApplicationMessageSend)
+        process = await scope.get(ApplicationChatProcess)
+        memory = await scope.get(RepositoryMemoryChatBase)
+        history = await scope.get(ApplicationMessageGetList)
+        for text in ("first", "second", "third"):
+            await send.run(DTOMessageIncoming("alice", chat.id, text))
+            assert await process.run()
+        if has_operator_replies:
+            # В HTTP пока нет отправки от оператора. Воспроизводим сохранённую историю.
+            async with get_session_db(await app.get(AsyncEngine)) as session:
+                await session.execute(
+                    update(MessageChat)
+                    .where(MessageChat.id_chat == chat.id, MessageChat.seq.in_([2, 4]))
+                    .values(role="operator")
+                )
+        assert (await memory.get_memory("alice", chat.id)).seq_summarized == 0
+        await send.run(DTOMessageIncoming("alice", chat.id, "fourth"))
+        assert await process.run()
+        assert (await memory.get_memory("alice", chat.id)).seq_summarized == 2
+        assert len(await history.run(("alice", chat.id))) == 7
+        assert await process.run()
+        assert len(await history.run(("alice", chat.id))) == 8
+
+
+async def test_memory_limit_blocks_oversized_snapshot_without_losing_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DESK_SUMMARY_THRESHOLD", "0.01")
+    monkeypatch.setenv("DESK_MEMORY_BUDGET_RATIO", "0.001")
+    async with (
+        create_application_chats(SettingsChats(debounce_seconds=0)) as app,
+        app() as scope,
+    ):
+        chat = await (await scope.get(ApplicationChatCreate)).run("alice")
+        send = await scope.get(ApplicationMessageSend)
+        process = await scope.get(ApplicationChatProcess)
+        memory = await scope.get(RepositoryMemoryChatBase)
+        for text in ("first", "next"):
+            await send.run(DTOMessageIncoming("alice", chat.id, text))
+            assert await process.run()
+        assert await process.run()
+        assert (await memory.get_memory("alice", chat.id)).seq_summarized == 0
+        history = await scope.get(ApplicationMessageGetList)
+        assert len(await history.run(("alice", chat.id))) == 4
+        async with get_session_db(await app.get(AsyncEngine)) as session:
+            summary = (
+                await session.scalars(
+                    select(JobChat).where(
+                        JobChat.type_job == TypeJobChat.SUMMARIZE_CHAT
+                    )
+                )
+            ).one()
+            assert summary.count_failures == 1
+            assert summary.status is StatusJobChat.PENDING
+
+
+async def test_new_replies_preserve_summary_retry_time_and_highest_priority() -> None:
+    async with (
+        create_application_chats(SettingsChats(debounce_seconds=0)) as app,
+        app() as scope,
+    ):
+        chat = await (await scope.get(ApplicationChatCreate)).run("alice")
+        send = await scope.get(ApplicationMessageSend)
+        jobs = await app.get(RepositoryJobsChatBase)
+        messages = await app.get(RepositoryMessagesChatBase)
+        engine = await app.get(AsyncEngine)
+        await send.run(DTOMessageIncoming("alice", chat.id, "first"))
+        reply = await jobs.claim_job()
+        assert reply
+        await messages.add_reply(
+            "alice",
+            chat.id,
+            1,
+            reply.id_lease,
+            "answer",
+            1,
+            summary=DTOSummarySchedule(is_prioritized=False),
+        )
+        summary = await jobs.claim_job()
+        assert summary and summary.type_job is TypeJobChat.SUMMARIZE_CHAT
+        await jobs.release_job(summary, is_failed=True)
+        async with get_session_db(engine) as db:
+            retry = await db.get_one(JobChat, summary.id)
+            assert not retry.is_summary_prioritized
+            deadline = retry.datetime_scheduled
+        for priority in (True, False):
+            await send.run(DTOMessageIncoming("alice", chat.id, "more"))
+            reply = await jobs.claim_job()
+            assert reply and reply.type_job is TypeJobChat.GENERATE_REPLY
+            await messages.add_reply(
+                "alice",
+                chat.id,
+                reply.chat.version,
+                reply.id_lease,
+                "answer",
+                1,
+                summary=DTOSummarySchedule(is_prioritized=priority),
+            )
+        async with get_session_db(engine) as db:
+            current = await db.get_one(JobChat, summary.id)
+            assert current.datetime_scheduled == deadline
+            assert current.is_summary_prioritized
+            assert current.version_chat == 6 and current.count_failures == 1
+        assert await jobs.claim_job() is None

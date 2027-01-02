@@ -17,6 +17,7 @@ from src.applications.chats import (
     ApplicationReplyGenerate,
     ApplicationReplyRetry,
 )
+from src.domains.chats.builder_context import BuilderContext
 from src.domains.chats.dtos import DTOPolicyChat
 from src.domains.chats.policy_context import PolicyContextChat
 from src.domains.chats.service import DomainChats
@@ -102,6 +103,7 @@ class ProviderChats(Provider):
         )
 
     policy_context = provide(PolicyContextChat)
+    builder_context = provide(BuilderContext)
     chats = provide(RepositoryChatsPostgres, provides=RepositoryChatsBase)
 
     @provide
