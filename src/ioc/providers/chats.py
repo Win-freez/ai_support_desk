@@ -18,6 +18,7 @@ from src.applications.chats import (
     ApplicationReplyRetry,
 )
 from src.domains.chats.dtos import DTOPolicyChat
+from src.domains.chats.policy_context import PolicyContextChat
 from src.domains.chats.service import DomainChats
 from src.ioc.settings import SettingsChats, SettingsLLM
 from src.repositories.chats.base.repository import (
@@ -91,9 +92,16 @@ class ProviderChats(Provider):
                 "No input budget left after reserving output and safety margin"
             )
         return DTOPolicyChat(
-            budget, settings.debounce_seconds, settings.timeout_batch_seconds
+            budget=budget,
+            debounce_seconds=settings.debounce_seconds,
+            timeout_batch_seconds=settings.timeout_batch_seconds,
+            threshold_summary=settings.threshold_summary,
+            threshold_summary_priority=settings.threshold_summary_priority,
+            ratio_budget_memory=settings.ratio_budget_memory,
+            limit_history=settings.limit_history,
         )
 
+    policy_context = provide(PolicyContextChat)
     chats = provide(RepositoryChatsPostgres, provides=RepositoryChatsBase)
 
     @provide

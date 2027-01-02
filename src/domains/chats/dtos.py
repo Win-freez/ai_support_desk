@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Literal
 
 type HistoryChat = tuple[tuple[Literal["user", "assistant"], str], ...]
@@ -16,5 +17,8 @@ class DTOPolicyChat:
     budget: int
     debounce_seconds: float
     timeout_batch_seconds: float
+    threshold_summary: Decimal
+    threshold_summary_priority: Decimal
+    ratio_budget_memory: Decimal
+    limit_history: int
     limit_batch: int = 32
-    limit_history: int = 128

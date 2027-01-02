@@ -1,7 +1,9 @@
 import json
 import os
+from decimal import Decimal
+from typing import Self
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -41,6 +43,19 @@ class SettingsChats(BaseSettings):
         validation_alias="DESK_CONTEXT_WINDOW", default=16384, gt=0
     )
     margin_safety: int = Field(validation_alias="DESK_SAFETY_MARGIN", default=512, ge=0)
+    threshold_summary: Decimal = Field(
+        validation_alias="DESK_SUMMARY_THRESHOLD", default=Decimal("0.70"), gt=0, le=1
+    )
+    threshold_summary_priority: Decimal = Field(
+        validation_alias="DESK_SUMMARY_PRIORITY_THRESHOLD",
+        default=Decimal("0.85"),
+        gt=0,
+        le=1,
+    )
+    ratio_budget_memory: Decimal = Field(
+        validation_alias="DESK_MEMORY_BUDGET_RATIO", default=Decimal("0.33"), gt=0, le=1
+    )
+    limit_history: int = Field(validation_alias="DESK_HISTORY_LIMIT", default=128, gt=0)
     workers: int = Field(default=2, ge=1, le=32)
     interval_poll_seconds: float = Field(
         validation_alias="DESK_POLL_INTERVAL_SECONDS",
@@ -48,6 +63,14 @@ class SettingsChats(BaseSettings):
         gt=0,
         allow_inf_nan=False,
     )
+
+    @model_validator(mode="after")
+    def validate_thresholds_summary(self) -> Self:
+        if self.threshold_summary >= self.threshold_summary_priority:
+            raise ValueError(
+                "DESK_SUMMARY_THRESHOLD must be below DESK_SUMMARY_PRIORITY_THRESHOLD"
+            )
+        return self
 
     def get_keys_api(self) -> dict[str, str]:
         value = os.getenv("DESK_API_KEYS")

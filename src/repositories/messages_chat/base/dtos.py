@@ -5,6 +5,13 @@ from uuid import UUID
 
 
 @dataclass(frozen=True, slots=True)
+class DTOSummarySchedule:
+    """Запрос на постановку сводки в одной транзакции с ответом."""
+
+    is_prioritized: bool
+
+
+@dataclass(frozen=True, slots=True)
 class DTOMessage:
     id: UUID
     id_chat: UUID

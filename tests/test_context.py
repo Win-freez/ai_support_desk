@@ -2,13 +2,18 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
+from pydantic import ValidationError
 
 from src.domains.chats.builder_context import BuilderContext
+from src.domains.chats.enums import StrategyContextChat
 from src.domains.chats.exceptions import (
     ExceptionMemoryInvalid,
     ExceptionRequestTooLarge,
 )
 from src.domains.chats.memory import MemoryConversation
+from src.domains.chats.policy_context import PolicyContextChat
+from src.ioc.settings import SettingsChats, SettingsLLM
+from src.main import create_application_chats
 from src.repositories.memory_chat.base.dtos import DTOFact, DTOMemory
 from src.repositories.messages_chat.base.dtos import DTOMessage
 
@@ -98,8 +103,6 @@ def test_context_thresholds() -> None:
 def test_settings_keep_deployment_environment_names(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from src.ioc.settings import SettingsChats, SettingsLLM
-
     monkeypatch.setenv("DESK_MAX_WAIT_SECONDS", "8")
     monkeypatch.setenv("DESK_CONTEXT_WINDOW", "8192")
     monkeypatch.setenv("DESK_SAFETY_MARGIN", "250")
@@ -110,3 +113,76 @@ def test_settings_keep_deployment_environment_names(
     assert settings.window_context == 8192
     assert settings.margin_safety == 250
     assert SettingsLLM().limit_tokens_output == 300
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("DESK_SUMMARY_THRESHOLD", "0"),
+        ("DESK_SUMMARY_THRESHOLD", "0.85"),
+        ("DESK_SUMMARY_PRIORITY_THRESHOLD", "0.69"),
+        ("DESK_SUMMARY_PRIORITY_THRESHOLD", "1.01"),
+        ("DESK_SUMMARY_PRIORITY_THRESHOLD", "nan"),
+        ("DESK_MEMORY_BUDGET_RATIO", "-0.1"),
+        ("DESK_MEMORY_BUDGET_RATIO", "1.01"),
+        ("DESK_MEMORY_BUDGET_RATIO", "inf"),
+        ("DESK_HISTORY_LIMIT", "0"),
+        ("DESK_HISTORY_LIMIT", "1.5"),
+    ],
+)
+def test_rejects_invalid_context_settings(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValidationError):
+        SettingsChats()
+
+
+async def test_default_context_policy() -> None:
+    async with create_application_chats(SettingsChats()) as container:
+        policy = await container.get(PolicyContextChat)
+        assert policy.settings.limit_history == 128
+        assert policy.limit_memory == 2534
+        assert (
+            policy.get_strategy(5375, has_history_dropped=False)
+            is StrategyContextChat.CONTINUE
+        )
+        for count in (5376, 6527):
+            assert (
+                policy.get_strategy(count, has_history_dropped=False)
+                is StrategyContextChat.SUMMARIZE_AFTER_REPLY
+            )
+        assert (
+            policy.get_strategy(6528, has_history_dropped=False)
+            is StrategyContextChat.SUMMARIZE_BEFORE_REPLY
+        )
+        assert (
+            policy.get_strategy(1, has_history_dropped=True)
+            is StrategyContextChat.SUMMARIZE_BEFORE_REPLY
+        )
+
+
+async def test_configured_context_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DESK_SUMMARY_THRESHOLD", "0.29")
+    monkeypatch.setenv("DESK_SUMMARY_PRIORITY_THRESHOLD", "0.55")
+    monkeypatch.setenv("DESK_MEMORY_BUDGET_RATIO", "0.29")
+    monkeypatch.setenv("DESK_HISTORY_LIMIT", "15")
+    async with create_application_chats(
+        SettingsChats(margin_safety=0),
+        SettingsLLM(model="demo", limit_tokens_input=100),
+    ) as container:
+        policy = await container.get(PolicyContextChat)
+        assert policy.settings.limit_history == 15
+        assert policy.limit_memory == 29
+        assert (
+            policy.get_strategy(28, has_history_dropped=False)
+            is StrategyContextChat.CONTINUE
+        )
+        assert (
+            policy.get_strategy(29, has_history_dropped=False)
+            is StrategyContextChat.SUMMARIZE_AFTER_REPLY
+        )
+        assert (
+            policy.get_strategy(55, has_history_dropped=False)
+            is StrategyContextChat.SUMMARIZE_BEFORE_REPLY
+        )
